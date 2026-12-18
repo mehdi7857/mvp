@@ -145,6 +145,24 @@ def open_position(
         return False, repr(e)
 
 
+def restore_prices(path, coin, poll_sec, prices):
+    """Reuse only a recent, contiguous sample window for this instrument."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            saved = json.load(f)
+        if saved["coin"] != coin or saved["poll_sec"] != poll_sec:
+            return
+        if not 0 <= time.time() - saved["time"] <= max(90, 3 * poll_sec):
+            return
+        values = [float(p) for p in saved["prices"]]
+        if all(math.isfinite(p) and p > 0 for p in values):
+            prices.extend(values)
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        logger.warning(f"PRICE_HISTORY_SKIPPED error={type(exc).__name__}")
+
+
 def main() -> None:
     cfg_path = os.getenv("CONFIG_PATH", "config.yaml")
     cfg = Config.load(cfg_path)
@@ -164,7 +182,22 @@ def main() -> None:
 
     history_len = max(12, int(lookback_min * 60 / max(1, poll_sec)))
     prices: Deque[float] = deque(maxlen=history_len)
-    state = load_state()
+    paper = None
+    if enable_live:
+        state = load_state()
+    else:
+        from vector_bot.src.broker.simulator import PaperLedger
+        paper = PaperLedger(
+            "logs/price_paper_state.json", "logs/price_trades.jsonl", "price", coin,
+            get("funding_gate", "FEE_RATE_OPEN", 0.00045),
+            get("funding_gate", "FEE_RATE_CLOSE", 0.00045),
+        )
+        history_path = "logs/price_samples.json"
+        restore_prices(history_path, coin, poll_sec, prices)
+        state = BreakoutState(last_trade_ms=paper.data["last_trade_ms"])
+        if paper.position:
+            state.side = paper.position["side"]
+            state.entry_px = paper.position["entry"]
 
     logger.info(
         "PRICE_ACTION_CONFIG | "
@@ -190,21 +223,30 @@ def main() -> None:
                 px = None
             if px is not None and not math.isfinite(px):
                 px = None
+            closed = False
+            if paper and paper.position and px is not None and px > 0:
+                if paper.update(px):
+                    state = BreakoutState(last_trade_ms=paper.data["last_trade_ms"])
+                    closed = True
             now = time.monotonic()
             if now >= next_health:
                 next_health = now + 60
                 valid = px is not None and px > 0
                 count = min(history_len, len(prices) + int(valid))
                 status = "DEGRADED" if not valid else ("WARMUP" if count < warmup else "OK")
+                summary = paper.summary(px) if paper and valid else f"side={state.side or 'FLAT'}"
                 logger.info(f"HEALTH bot=price status={status} live={enable_live} coin={coin} "
-                            f"mark={px} samples={count} required={warmup} side={state.side or 'FLAT'}")
+                            f"mark={px} samples={count} required={warmup} {summary}")
             if px is None or px <= 0:
                 logger.warning(f"PRICE_ACTION_NO_PRICE | coin={coin}")
                 time.sleep(poll_sec)
                 continue
 
             prices.append(px)
-            if len(prices) < warmup:
+            if paper:
+                _atomic_write_json(history_path, dict(coin=coin, poll_sec=poll_sec,
+                                                       time=time.time(), prices=list(prices)))
+            if closed or (paper and paper.position) or len(prices) < warmup:
                 time.sleep(poll_sec)
                 continue
 
@@ -232,12 +274,11 @@ def main() -> None:
                     new_side = "SHORT"
 
                 if new_side is not None:
-                    if not enable_live:
-                        logger.warning(
-                            f"PRICE_ACTION_SIGNAL | side={new_side} px={px:.2f} action=DRY_RUN_NO_ORDER"
-                        )
-                        state.last_trade_ms = now_ms
-                        save_state(state)
+                    if paper:
+                        sign = 1 if new_side == "LONG" else -1
+                        paper.enter(new_side, px, notional_usd,
+                                    px * (1 - sign * sl_pct), px * (1 + sign * tp_pct))
+                        state = BreakoutState(new_side, px, now_ms, paper.data["last_trade_ms"])
                     else:
                         assert trade_client is not None
                         ok, reason = open_position(trade_client, coin, new_side, notional_usd)
@@ -253,7 +294,7 @@ def main() -> None:
                         else:
                             logger.error(f"PRICE_ACTION_OPEN_FAILED | side={new_side} reason={reason}")
 
-            else:
+            elif enable_live:
                 assert state.entry_px is not None
                 if state.side == "LONG":
                     hit_tp = px >= state.entry_px * (1.0 + tp_pct)
@@ -264,9 +305,11 @@ def main() -> None:
 
                 if hit_tp or hit_sl:
                     cause = "TP" if hit_tp else "SL"
-                    if not enable_live:
+                    assert trade_client is not None
+                    ok, reason = close_position(trade_client, coin, state.side, notional_usd)
+                    if ok:
                         logger.warning(
-                            f"PRICE_ACTION_EXIT_SIGNAL | side={state.side} cause={cause} px={px:.2f} action=DRY_RUN_NO_ORDER"
+                            f"PRICE_ACTION_CLOSED | prev_side={state.side} cause={cause} px={px:.2f}"
                         )
                         state.side = None
                         state.entry_px = None
@@ -274,21 +317,9 @@ def main() -> None:
                         state.last_trade_ms = now_ms
                         save_state(state)
                     else:
-                        assert trade_client is not None
-                        ok, reason = close_position(trade_client, coin, state.side, notional_usd)
-                        if ok:
-                            logger.warning(
-                                f"PRICE_ACTION_CLOSED | prev_side={state.side} cause={cause} px={px:.2f}"
-                            )
-                            state.side = None
-                            state.entry_px = None
-                            state.opened_at_ms = None
-                            state.last_trade_ms = now_ms
-                            save_state(state)
-                        else:
-                            logger.error(
-                                f"PRICE_ACTION_CLOSE_FAILED | side={state.side} cause={cause} reason={reason}"
-                            )
+                        logger.error(
+                            f"PRICE_ACTION_CLOSE_FAILED | side={state.side} cause={cause} reason={reason}"
+                        )
 
             time.sleep(poll_sec)
     except KeyboardInterrupt:

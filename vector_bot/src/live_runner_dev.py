@@ -7,12 +7,9 @@ import time
 
 from src.trade.config_live import LiveConfig
 from src.market_data import get_ohlc, resolve_coin_for_hyperliquid
-from src.trade.state_store import load_state, save_state, PositionState, now_utc_ts
 from src.trade.journal import append_event
-from src.trade.exit_manager import check_exit
-
-from src.broker.paper_broker import PaperBroker
-from src.broker.hl_broker import HyperliquidBroker
+from src.broker.simulator import PaperLedger
+import math
 
 from src.trade.aux_derivatives import enrich
 from src.trade.derivatives_hl import fetch_meta_and_ctx, extract_derivatives_for_coin
@@ -132,17 +129,13 @@ def main():
     args = parser.parse_args()
     state_path = args.state_path
     cfg = LiveConfig()
-    # DEV runner safety + banner
-    cfg = LiveConfig()
     cfg = cfg.__class__(**{**cfg.__dict__, "SAFE_MODE": True, "ENABLE_LIVE": False})
     print(f"LIVE_RUNNER_DEV: started | SAFE_MODE=True ENABLE_LIVE=False | state={state_path}")
 
-    broker_live = None
-    if (not cfg.SAFE_MODE) and cfg.ENABLE_LIVE:
-        broker_live = HyperliquidBroker()
-
-    last_ts = None
-
+    paper = PaperLedger(state_path, "logs/trade_journal.jsonl", "vector", cfg.symbol,
+                        os.getenv("PAPER_FEE_OPEN", "0.00045"),
+                        os.getenv("PAPER_FEE_CLOSE", "0.00045"))
+    last_ts = paper.data["last_bar"]
     next_health = 0.0
     while True:
         try:
@@ -155,138 +148,34 @@ def main():
             continue
 
         age = int(time.time()) - ts // 1000
+        valid = -60 <= age < 900 and math.isfinite(last_close) and last_close > 0
+        if valid and paper.position:
+            if paper.update(last_close, bar=ts):
+                last_ts = ts
         now = time.monotonic()
         if now >= next_health:
             next_health = now + 60
-            status = "OK" if -60 <= age <= 1020 else "DEGRADED"
+            status = "OK" if valid else "DEGRADED"
+            summary = paper.summary(last_close) if valid else "stale_or_invalid_quote"
             print(f"{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} HEALTH bot=vector "
-                  f"status={status} live=False symbol={cfg.symbol} candle_age_s={age} close={last_close}", flush=True)
+                  f"status={status} live=False symbol={cfg.symbol} candle_age_s={age} "
+                  f"close={last_close} {summary}", flush=True)
 
-        if last_ts is None or ts != last_ts:
-            last_ts = ts
-            print(f"NEW 15m candle detected | ts={ts}")
+        if valid and ts != last_ts and not paper.position:
             append_event({"event": "CANDLE", "symbol": cfg.symbol, "candle_ts": ts})
-
-            state = load_state(path=state_path)
-
-            # 1) If in position -> manage exits
-            if state.in_position:
-                should_exit, reason = check_exit(state, last_close)
-                print(f"STATE | in_position=True side={state.side} entry={state.entry_px} sl={state.sl_px} tp={state.tp_px} last={last_close} exit?={should_exit} reason={reason}")
-
-                if should_exit:
-                    print(f"EXIT | closing position reason={reason} last={last_close}")
-                    append_event({
-                        "event": "EXIT",
-                        "symbol": state.symbol or cfg.symbol,
-                        "side": state.side,
-                        "entry_px": state.entry_px,
-                        "sl_px": state.sl_px,
-                        "tp_px": state.tp_px,
-                        "last": last_close,
-                        "reason": reason,
-                    })
-                    if cfg.SAFE_MODE or (not cfg.ENABLE_LIVE) or broker_live is None:
-                        print("PAPER_EXIT | would close position (no live orders)")
-                        state = PositionState()  # reset in paper mode
-                        save_state(state, path=state_path)
-                    else:
-                        # close reduce-only
-                        close_side = "SELL" if state.side == "LONG" else "BUY"
-                        # mid price from derivatives ctx
-                        meta_and_ctx = fetch_meta_and_ctx()
-                        coin = resolve_coin_for_hyperliquid(cfg.symbol)
-                        deriv = extract_derivatives_for_coin(meta_and_ctx, coin)
-                        mid = float(deriv.get("mid_price") or deriv.get("mark_price") or last_close)
-
-                        resp = broker_live.close_reduce_only_ioc(
-                            coin=coin,
-                            side=close_side,
-                            size=float(state.size),
-                            mid=mid,
-                        )
-                        print("LIVE_EXIT_RESP:", resp)
-                        state = PositionState()
-                        save_state(state, path=state_path)
-
-                time.sleep(1)
+            try:
+                plan, _, _ = _compute_plan(cfg)
+            except (RuntimeError, ValueError, OSError, IndexError, KeyError) as exc:
+                print(f"PLAN_RETRY error={type(exc).__name__}", flush=True)
+                time.sleep(10)
                 continue
-
-            # 2) Not in position -> compute plan
-            plan, last_close_15m, coin = _compute_plan(cfg)
-            if plan is None:
-                time.sleep(1)
-                continue
-            append_event({
-                "event": "PLAN",
-                "symbol": cfg.symbol,
-                "direction": plan.direction,
-                "entry": float(plan.entry),
-                "sl": float(plan.sl),
-                "tp": float(plan.tp),
-                "notional_usd": float(plan.notional_usd),
-            })
-
-            # Enforce HL min notional + cap
-            min_notional = getattr(cfg, "MIN_NOTIONAL_USD", 10.0)
-            plan_notional = max(float(plan.notional_usd), float(min_notional))
-            plan_notional = min(plan_notional, float(cfg.MAX_NOTIONAL_USD))
-
-            # Execute plan
-            if cfg.SAFE_MODE or (not cfg.ENABLE_LIVE) or broker_live is None:
-                append_event({
-                    "event": "ENTRY",
-                    "symbol": cfg.symbol,
-                    "side": plan.direction,
-                    "entry": float(plan.entry),
-                    "sl": float(plan.sl),
-                    "tp": float(plan.tp),
-                    "notional_usd": float(plan_notional),
-                    "mode": "paper",
-                })
-                PaperBroker().execute(plan, cfg)
-                time.sleep(1)
-                continue
-
-            # Live entry IOC
-            meta_and_ctx = fetch_meta_and_ctx()
-            deriv = extract_derivatives_for_coin(meta_and_ctx, coin)
-            mid = float(deriv.get("mid_price") or deriv.get("mark_price") or last_close_15m)
-
-            # compute size from notional and keep what broker does for decimals in its own code
-            side = "BUY" if plan.direction == "LONG" else "SELL"
-
-            # We reuse broker's existing test method to compute size/decimals reliably,
-            # but we do NOT flatten. It returns size and response.
-            out = broker_live.execute_test_trade(cfg=cfg, side=side, notional_usd=plan_notional, flatten=False)
-            print("LIVE_ENTRY_RESULT:", out)
-            append_event({
-                "event": "ENTRY",
-                "symbol": cfg.symbol,
-                "side": plan.direction,
-                "entry": float(out.get("mid_price") or mid),
-                "sl": float(plan.sl),
-                "tp": float(plan.tp),
-                "notional_usd": float(plan_notional),
-                "size": float(out.get("size") or 0.0),
-                "mode": "live",
-            })
-
-            # Persist state for exit management
-            st = PositionState(
-                in_position=True,
-                symbol=cfg.symbol,
-                side=plan.direction,
-                size=float(out.get("size") or 0.0),
-                entry_px=float(out.get("mid_price") or mid),
-                sl_px=float(plan.sl),
-                tp_px=float(plan.tp),
-                opened_ts_utc=now_utc_ts(),
-                last_oid=None,
-            )
-            save_state(st, path=state_path)
-            print("STATE | saved:", st)
-
+            last_ts = ts
+            if plan is not None:
+                notional = min(cfg.MAX_NOTIONAL_USD, max(cfg.MIN_NOTIONAL_USD, plan.notional_usd))
+                append_event({"event": "PLAN", "symbol": cfg.symbol, "direction": plan.direction,
+                              "entry": plan.entry, "sl": plan.sl, "tp": plan.tp,
+                              "notional_usd": notional})
+                paper.enter(plan.direction, plan.entry, notional, plan.sl, plan.tp, bar=ts)
         time.sleep(1)
 
 
