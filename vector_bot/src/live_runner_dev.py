@@ -141,10 +141,24 @@ def main():
 
     last_ts = None
 
+    next_health = 0.0
     while True:
-        candles_15m = get_ohlc(cfg.symbol, "15m", limit=2, validate_coin=True)
-        ts = int(candles_15m[-1]["t"])
-        last_close = float(candles_15m[-1]["c"])
+        try:
+            candles_15m = get_ohlc(cfg.symbol, "15m", limit=2, validate_coin=True)
+            ts = int(candles_15m[-1]["t"])
+            last_close = float(candles_15m[-1]["c"])
+        except (RuntimeError, ValueError, IndexError, KeyError, TypeError) as exc:
+            print(f"{time.time():.0f} HEALTH bot=vector status=DEGRADED live=False error={type(exc).__name__}", flush=True)
+            time.sleep(10)
+            continue
+
+        age = int(time.time()) - ts // 1000
+        now = time.monotonic()
+        if now >= next_health:
+            next_health = now + 60
+            status = "OK" if -60 <= age <= 1020 else "DEGRADED"
+            print(f"{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} HEALTH bot=vector "
+                  f"status={status} live=False symbol={cfg.symbol} candle_age_s={age} close={last_close}", flush=True)
 
         if last_ts is None or ts != last_ts:
             last_ts = ts

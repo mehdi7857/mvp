@@ -1,6 +1,6 @@
 # V1 Carry + Breakout Booster (NO strategy changes)
 runtime:
-  ENABLE_LIVE: 1
+  ENABLE_LIVE: 0
   TEST_FORCE_ENTRY_ONCE: 0
   ENFORCE_POST_FUNDING_VALIDATION: 1
   REQUIRE_SPOT_HEDGE_PREFLIGHT: 1

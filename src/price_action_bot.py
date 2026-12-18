@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import math
 import time
 from collections import deque
 from dataclasses import dataclass, asdict
@@ -177,17 +178,33 @@ def main() -> None:
     if enable_live:
         trade_client = HyperliquidTradeClient()
 
+    next_health = 0.0
+    warmup = max(20, history_len // 3)
     try:
         while True:
             now_ms = int(time.time() * 1000)
-            px, ctx = get_mark_price(public, coin)
+            try:
+                px, ctx = get_mark_price(public, coin)
+            except Exception as exc:
+                logger.warning(f"PRICE_FETCH_FAILED coin={coin} error={type(exc).__name__}")
+                px = None
+            if px is not None and not math.isfinite(px):
+                px = None
+            now = time.monotonic()
+            if now >= next_health:
+                next_health = now + 60
+                valid = px is not None and px > 0
+                count = min(history_len, len(prices) + int(valid))
+                status = "DEGRADED" if not valid else ("WARMUP" if count < warmup else "OK")
+                logger.info(f"HEALTH bot=price status={status} live={enable_live} coin={coin} "
+                            f"mark={px} samples={count} required={warmup} side={state.side or 'FLAT'}")
             if px is None or px <= 0:
                 logger.warning(f"PRICE_ACTION_NO_PRICE | coin={coin}")
                 time.sleep(poll_sec)
                 continue
 
             prices.append(px)
-            if len(prices) < max(20, history_len // 3):
+            if len(prices) < warmup:
                 time.sleep(poll_sec)
                 continue
 

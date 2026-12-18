@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import time
 from pathlib import Path
@@ -15,7 +16,7 @@ from src.logger import setup_logger
 from src.models import Snapshot
 from src.strategy import FundingPremiumStrategy, StrategyDecision
 from src.executor import DryRunExecutor
-from src.state import load_position, save_position, save_position_or_raise
+from src.state import DEFAULT_STATE_PATH, load_position, save_position, save_position_or_raise
 from src.models import PositionState
 from src.universe import COINS
 from src.live_executor import LiveExecutor
@@ -80,6 +81,10 @@ def side_expected_receive(side: str, rate: float) -> bool:
     if side == "LONG_PERP":
         return rate < 0
     return False
+
+
+def funding_state_path(live: bool) -> str:
+    return DEFAULT_STATE_PATH if live else "configs/funding_paper_state.json"
 
 
 DEFAULT_TEST_STATE_PATH = "configs/test_harness_state.json"
@@ -195,23 +200,7 @@ def flatten_exchange_exposure_fail_closed(
 
 
 # --------------------------------------------------
-# FUNDING SIGN LOGIC (FIXED)
-# --------------------------------------------------
-
-def signed_funding(premium: float, fund_raw: float) -> float:
-    """
-    Funding sign normalization:
-
-    - if fund_raw < 0 -> keep as-is
-    - else            -> follow premium sign
-    """
-    if fund_raw < 0:
-        return fund_raw
-    return fund_raw if premium >= 0 else -abs(fund_raw)
-
-
-# --------------------------------------------------
-# Data Fetch (hardened)
+# Funding history
 # --------------------------------------------------
 
 def fetch_latest_snapshot(
@@ -239,14 +228,14 @@ def fetch_latest_snapshot(
             premium = safe_float(latest.get("premium"))
             t_ms = int(latest.get("time", 0))
 
-            if fund_raw is None or premium is None:
+            if fund_raw is None or premium is None or not all(map(math.isfinite, (fund_raw, premium))):
                 return None, latest
 
-            fund_signed = signed_funding(premium, fund_raw)
+            # The exchange already supplies a signed rate, independent of premium.
 
             snap = Snapshot(
                 coin=coin,
-                fundingRate=fund_signed,
+                fundingRate=fund_raw,
                 premium=premium,
                 time=t_ms,
             )
@@ -533,7 +522,8 @@ def main() -> None:
     base_notional_source = (
         "env:BASE_NOTIONAL_X_USD" if os.getenv("BASE_NOTIONAL_X_USD") is not None else "config:sizing.BASE_NOTIONAL_X_USD"
     )
-    executor = DryRunExecutor(notional_usd=base_notional_usd)
+    state_path = funding_state_path(ENABLE_LIVE)
+    executor = DryRunExecutor(notional_usd=base_notional_usd, state_path=state_path)
 
     logger.info(
         "EFFECTIVE_CONFIG | "
@@ -615,7 +605,9 @@ def main() -> None:
                     raise
                 logger.warning(f"HEDGE_PREFLIGHT_WARN_ONLY | coin={coin} err={e!r}")
 
-    restored = load_position()
+    restored = load_position(path=state_path)
+    if restored is not None and not restored.is_open:
+        restored = None
     if restored is not None:
         executor.position = restored
         logger.info("RESTORED position from state")
@@ -645,7 +637,7 @@ def main() -> None:
                         ghost_close_ok = False
                 executor.position = None
                 try:
-                    save_position_or_raise(None)
+                    save_position_or_raise(None, path=state_path)
                 except Exception as e:
                     logger.error(f"[STATE_ARM] fail action=flat_reset_after_ghost err={e!r}")
                 live_enabled = False
@@ -660,7 +652,7 @@ def main() -> None:
                 if restored is not None:
                     logger.warning("STATE_SYNC_FLAT | exchange has no positions -> resetting state to FLAT")
                 executor.position = None
-                save_position(None)
+                save_position(None, path=state_path)
             else:
                 if len(live_positions) > 1:
                     logger.warning(f"STATE_SYNC_MULTI | exchange returned {len(live_positions)} positions; using first")
@@ -680,7 +672,7 @@ def main() -> None:
                 ):
                     logger.warning("STATE_SYNC_OVERRIDE | state differs from exchange; using exchange truth")
                 executor.position = synced
-                save_position(synced)
+                save_position(synced, path=state_path)
                 logger.info(
                     f"STATE_SYNC_EXCHANGE | coin={synced.coin} side={synced.side} size={synced.size} entry_px={synced.entry_px}"
                 )
@@ -761,6 +753,7 @@ def main() -> None:
         )
 
     persist_test_harness_state()
+    next_health = 0.0
 
     try:
         while True:
@@ -778,6 +771,18 @@ def main() -> None:
                 )
                 if snap is not None and raw is not None:
                     snapshots.append((snap, raw))
+
+            now = time.monotonic()
+            if now >= next_health:
+                next_health = now + 60
+                ages = [(int(time.time() * 1000) - snap.time) // 1000 for snap, _ in snapshots]
+                healthy = len(snapshots) == len(COINS) and bool(ages) and all(
+                    -60 <= age <= FUNDING_INTERVAL_SECONDS + 120 for age in ages
+                )
+                logger.log("INFO" if healthy else "WARNING",
+                           f"HEALTH bot=funding status={'OK' if healthy else 'DEGRADED'} "
+                           f"live={live_enabled} quotes={len(snapshots)}/{len(COINS)} "
+                           f"oldest_age_s={max(ages, default=None)} side={executor.current_side() or 'FLAT'}")
 
             if not snapshots:
                 consecutive_empty_cycles += 1
@@ -803,6 +808,9 @@ def main() -> None:
             # ---------- PROCESS ----------
             for b_snap, raw in snapshots:
                 try:
+                    age_s = (int(time.time() * 1000) - b_snap.time) // 1000
+                    if not -60 <= age_s <= FUNDING_INTERVAL_SECONDS + 120:
+                        continue
                     if last_seen_time[b_snap.coin] == b_snap.time:
                         continue
                     last_seen_time[b_snap.coin] = b_snap.time
@@ -1124,7 +1132,7 @@ def main() -> None:
                                     validator_armed=True,
                                 )
                                 try:
-                                    save_position_or_raise(arm_state)
+                                    save_position_or_raise(arm_state, path=state_path)
                                     executor.position = arm_state
                                     logger.info(
                                         "[STATE_ARM] success "
@@ -1156,7 +1164,7 @@ def main() -> None:
                                         logger.error(f"STATE_ARM_FAIL_CLOSED_OK | coin={b_snap.coin}")
                                     executor.position = None
                                     try:
-                                        save_position_or_raise(None)
+                                        save_position_or_raise(None, path=state_path)
                                     except Exception as e2:
                                         logger.error(f"[STATE_ARM] fail action=flat_reset_after_arm_fail err={e2!r}")
                                     live_enabled = False
