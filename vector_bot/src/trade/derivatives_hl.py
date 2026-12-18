@@ -62,6 +62,12 @@ def extract_derivatives_for_coin(meta_and_ctx: Any, coin: str) -> Dict[str, Opti
     if not isinstance(ctx, dict):
         return out
 
+    # Keep this separate from execution prices.
+    try:
+        out["hl_mark_usd"] = float(ctx["markPx"])
+    except (KeyError, ValueError, TypeError):
+        out["hl_mark_usd"] = None
+
     # funding
     if "funding" in ctx:
         try:

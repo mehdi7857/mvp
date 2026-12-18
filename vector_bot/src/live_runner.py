@@ -11,6 +11,7 @@ from src.trade.exit_manager import check_exit
 from src.broker.paper_broker import PaperBroker
 from src.broker.hl_broker import HyperliquidBroker
 
+from src.trade.aux_derivatives import enrich
 from src.trade.derivatives_hl import fetch_meta_and_ctx, extract_derivatives_for_coin
 from src.trade.permission_layer import permission_layer
 from src.trade.execution_engine import build_plan
@@ -61,6 +62,7 @@ def _compute_plan(cfg: LiveConfig):
     meta_and_ctx = fetch_meta_and_ctx()
     coin = resolve_coin_for_hyperliquid(cfg.symbol)
     deriv = extract_derivatives_for_coin(meta_and_ctx, coin)
+    enrich(coin, deriv)
     perm = permission_layer(deriv, regime)
 
     direction = "LONG" if bias == "BULL" else ("SHORT" if bias == "BEAR" else "NONE")
