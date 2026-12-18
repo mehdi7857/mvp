@@ -147,7 +147,7 @@ def open_position(
 def main() -> None:
     cfg_path = os.getenv("CONFIG_PATH", "config.yaml")
     cfg = Config.load(cfg_path)
-    get = cfg.get
+    get = lambda section, key, fallback: cfg.get(section, key, default=fallback)
 
     coin = str(os.getenv("PA_COIN", get("price_action", "COIN", "BTC"))).upper()
     poll_sec = int(os.getenv("PA_POLL_SEC", get("price_action", "POLL_SEC", 10)))
@@ -191,8 +191,9 @@ def main() -> None:
                 time.sleep(poll_sec)
                 continue
 
-            hi = max(prices)
-            lo = min(prices)
+            previous = list(prices)[:-1]
+            hi = max(previous)
+            lo = min(previous)
             up_trigger = hi * (1.0 + breakout_buffer_pct)
             dn_trigger = lo * (1.0 - breakout_buffer_pct)
 

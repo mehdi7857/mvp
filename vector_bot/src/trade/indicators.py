@@ -64,3 +64,12 @@ def dmi(candles: List[Dict[str, Any]], length: int = 20) -> Tuple[float, float]:
     di_plus = 100.0 * (pdm_sum / tr_sum)
     di_minus = 100.0 * (mdm_sum / tr_sum)
     return di_plus, di_minus
+
+def atr_wilder(candles, length=14):
+    value = atr(candles[:length+1], length)
+    for i in range(length+1, len(candles)):
+        h, l = float(candles[i]["h"]), float(candles[i]["l"])
+        prev = float(candles[i-1]["c"])
+        tr = max(h-l, abs(h-prev), abs(l-prev))
+        value += (tr-value)/length
+    return value
