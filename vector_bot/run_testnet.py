@@ -1,0 +1,91 @@
+"""Hyperliquid TESTNET only. This file can never reach mainnet.
+
+python -m run_testnet check   read-only: account, position, trigger orders, price
+python -m run_testnet smoke   one small trade: entry, stop on the exchange, exit, clean-up
+python -m run_testnet run     the real strategy loop, with testnet money
+"""
+import argparse
+import os
+import time
+from dataclasses import replace
+
+os.environ["VECTOR_NETWORK"] = "testnet"  # before any src import
+
+from src import live_runner, network  # noqa: E402
+from src.trade.config_live import LiveConfig  # noqa: E402
+from src.trade.plan_types import TradePlan  # noqa: E402
+from src.trade.state_store import OPEN  # noqa: E402
+
+if not network.IS_TESTNET:
+    raise SystemExit("STOP | src.network was loaded for mainnet")
+
+
+def show(trader):
+    b, coin = trader.broker, trader.coin
+    print(f"account={b.address} phase={trader.state.phase} position={b.position(coin)} mid={b.mid(coin)} "
+          f"trigger_orders={[(o['oid'], o['triggerPx'], o['sz'], o['cloid']) for o in b.trigger_orders(coin)]}")
+
+
+def wait(trader, done, seconds) -> bool:
+    end = time.monotonic() + seconds
+    while not done():
+        if time.monotonic() > end:
+            return False
+        try:
+            trader.step()
+        except Exception as exc:
+            print(f"RETRY error={type(exc).__name__}: {exc}", flush=True)
+        time.sleep(1)
+    return True
+
+
+def smoke(trader, notional, hold):
+    """Kill it at any point and run it again: it must pick the same trade up and close it."""
+    if trader.busy:
+        print(f"RESUME | saved trade in phase {trader.state.phase}")
+    else:
+        mid = trader.broker.mid(trader.coin)
+        trader.enter(TradePlan(trader.coin, "SMOKE", "LONG", mid, mid * 0.97, mid * 1.05, notional, []),
+                     notional, None)
+        if not trader.busy:
+            raise SystemExit("SMOKE_FAIL | entry skipped or rejected; is the testnet account funded?")
+    protected = wait(trader, lambda: not trader.busy or (trader.state.phase == OPEN and trader.stop_verified), 90)
+    if trader.state.phase == OPEN:
+        show(trader)
+        if protected:
+            print(f"SMOKE | stop verified on the exchange; closing in {hold}s")
+            wait(trader, lambda: trader.state.phase != OPEN, hold)
+        if trader.state.phase == OPEN:
+            trader._begin_exit("SMOKE_TEST")
+    closed = wait(trader, lambda: not trader.busy, 180)
+    show(trader)
+    if not (protected and closed):
+        raise SystemExit("SMOKE_FAIL | see the log; run smoke again to resume and close the trade")
+    if trader.broker.position(trader.coin) or trader._our_stops():
+        raise SystemExit("SMOKE_FAIL | something is left on the exchange")
+    print("SMOKE_DONE | flat, no stop left. PASS only if the log shows ENTRY_FILLED and 'stop verified'")
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Hyperliquid testnet runner")
+    parser.add_argument("mode", choices=("check", "smoke", "run"))
+    parser.add_argument("--notional", type=float, default=20.0, help="smoke size in testnet USD")
+    parser.add_argument("--hold", type=int, default=20, help="seconds to keep the smoke trade open")
+    args = parser.parse_args()
+    cfg = replace(LiveConfig(), SAFE_MODE=False, ENABLE_LIVE=True)  # this process only
+    if not cfg.MIN_NOTIONAL_USD <= args.notional <= cfg.MAX_NOTIONAL_USD:
+        raise SystemExit(f"STOP | --notional must be {cfg.MIN_NOTIONAL_USD}-{cfg.MAX_NOTIONAL_USD}")
+    print(f"TESTNET | {network.API_URL} mode={args.mode}")
+    if args.mode == "run":
+        return live_runner.run_live(cfg)
+    trader, lock = live_runner.open_trader(cfg)
+    try:
+        show(trader)
+        if args.mode == "smoke":
+            smoke(trader, args.notional, args.hold)
+    finally:
+        lock.close()
+
+
+if __name__ == "__main__":
+    main()

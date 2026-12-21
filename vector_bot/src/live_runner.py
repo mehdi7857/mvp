@@ -5,6 +5,7 @@ import json
 import time
 from pathlib import Path
 
+from src.network import IS_TESTNET, NETWORK
 from src.trade.config_live import LiveConfig
 from src.market_data import get_ohlc, resolve_coin_for_hyperliquid
 from src.trade.live_trader import BAR_MS, LiveTrader
@@ -164,12 +165,19 @@ def run_paper(cfg):
         time.sleep(1)
 
 
-def run_live(cfg):
+def open_trader(cfg):
+    """(trader, lock) for the current network. The lock must be held until the process ends."""
     broker = HyperliquidBroker()
     coin = resolve_coin_for_hyperliquid(cfg.symbol)
-    lock = acquire(broker.address, coin)  # held until the process ends
-    _refuse_old_state(LOGS / "state.json")
-    trader = LiveTrader(broker, coin, str(LOGS / "live" / broker.address.lower() / coin / "state.json"), cfg)
+    lock = acquire(broker.address, f"testnet-{coin}" if IS_TESTNET else coin)
+    if not IS_TESTNET:
+        _refuse_old_state(LOGS / "state.json")
+    root = LOGS / ("testnet" if IS_TESTNET else "live")
+    return LiveTrader(broker, coin, str(root / broker.address.lower() / coin / "state.json"), cfg), lock
+
+
+def run_live(cfg):
+    trader, lock = open_trader(cfg)
     try:
         while True:
             try:
@@ -193,7 +201,7 @@ def run_live(cfg):
 
 def main():
     cfg = LiveConfig()
-    print("LIVE_RUNNER: started | SAFE_MODE=%s ENABLE_LIVE=%s" % (cfg.SAFE_MODE, cfg.ENABLE_LIVE))
+    print("LIVE_RUNNER: started | network=%s SAFE_MODE=%s ENABLE_LIVE=%s" % (NETWORK, cfg.SAFE_MODE, cfg.ENABLE_LIVE))
     if cfg.SAFE_MODE or not cfg.ENABLE_LIVE:
         run_paper(cfg)
     else:

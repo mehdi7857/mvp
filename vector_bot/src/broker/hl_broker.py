@@ -13,6 +13,7 @@ from hyperliquid.info import Info
 from hyperliquid.utils.types import Cloid
 
 from src.hl_keys import get_hl_address, get_hl_private_key
+from src.network import API_URL, NETWORK
 from src.market_data import resolve_coin_for_hyperliquid
 from src.trade.config_live import LiveConfig
 from src.trade.derivatives_hl import fetch_meta_and_ctx
@@ -26,12 +27,12 @@ def _round_size(sz: float, decimals: int) -> float:
 class HyperliquidBroker:
     def __init__(self):
         pk, src = get_hl_private_key()
-        print(f"HL_BROKER_KEY_SOURCE={src}")
+        print(f"HL_BROKER network={NETWORK} key_source={src}")
         self.wallet = Account.from_key(pk)
-        self.info = Info("https://api.hyperliquid.xyz")
+        self.info = Info(API_URL)
         self.info.timeout = 10
         self.address = self._trading_account(get_hl_address())
-        self.ex = Exchange(self.wallet, base_url="https://api.hyperliquid.xyz",
+        self.ex = Exchange(self.wallet, base_url=API_URL,
                            account_address=self.address, timeout=10)
 
     def _meta_ctx_for_coin(self, coin: str) -> tuple[int, Dict[str, Any]]:

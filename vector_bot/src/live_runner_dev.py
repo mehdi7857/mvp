@@ -11,6 +11,8 @@ from src.trade.journal import append_event
 from src.broker.simulator import PaperLedger
 import math
 
+from src.network import IS_TESTNET
+
 from src.trade.aux_derivatives import enrich
 from src.trade.derivatives_hl import fetch_meta_and_ctx, extract_derivatives_for_coin
 from src.trade.permission_layer import permission_layer
@@ -20,6 +22,9 @@ from src.trade.indicators import atr_wilder
 from src.trade.regime import compute_atr_ratio_regime
 from src.trade.bias_adapter import get_htf_bias
 from src.trade.triggers import rejection_candle, breakout_trigger, touched_level, range_high_low
+
+if IS_TESTNET:
+    raise SystemExit("STOP | paper results use mainnet prices; unset VECTOR_NETWORK")
 
 STATE_PATH = os.path.join("logs", "state_dev.json")
 

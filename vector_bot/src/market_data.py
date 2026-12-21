@@ -8,10 +8,12 @@ from typing import Any, Dict, List, Optional, Set
 
 import requests
 
-HYPERLIQUID_INFO_URL = "https://api.hyperliquid.xyz/info"
+from src.network import API_URL, IS_TESTNET
+
+HYPERLIQUID_INFO_URL = API_URL + "/info"
 
 # Cache Hyperliquid meta (coin universe) locally to avoid repeated calls
-META_CACHE_PATH_DEFAULT = os.path.join("logs", "hl_meta.json")
+META_CACHE_PATH_DEFAULT = os.path.join("logs", "hl_meta_testnet.json" if IS_TESTNET else "hl_meta.json")
 META_TTL_SECONDS_DEFAULT = 6 * 60 * 60  # 6 hours
 
 # Interval -> milliseconds (must match Hyperliquid interval strings)

@@ -14,6 +14,8 @@ except Exception:  # pragma: no cover
     dotenv_values = None  # type: ignore[assignment]
 
 
+from src.network import IS_TESTNET
+
 _ADDR_RE = re.compile(r"^0x[0-9a-f]{40}$", re.IGNORECASE)
 _PK_RE = re.compile(r"^(0x)?[0-9a-f]{64}$", re.IGNORECASE)
 
@@ -195,13 +197,24 @@ def bootstrap_hl_env(repo_root: Optional[Path] = None) -> Dict[str, str]:
     return sources
 
 
+def _testnet_value(name: str) -> str:
+    """Testnet credentials have their own names and never fall back to the mainnet ones."""
+    value = os.environ.get(name) or _dotenv_values_file(_repo_root() / ".env").get(name) or ""
+    if not value:
+        raise RuntimeError(f"Missing {name} (set it in vector_bot/.env)")
+    return value
+
+
 def get_hl_address(arg: Optional[str] = None) -> str:
     """
     Returns a validated EVM address (0x + 40 hex chars).
     If arg is provided, it wins; otherwise it is taken from env/.env/env.txt.
     """
-    bootstrap_hl_env()
-    addr = _normalize_addr(arg) if arg is not None else _normalize_addr(os.getenv("HL_ADDRESS") or "")
+    if IS_TESTNET:
+        addr = _normalize_addr(arg if arg is not None else _testnet_value("HL_TESTNET_ADDRESS"))
+    else:
+        bootstrap_hl_env()
+        addr = _normalize_addr(arg) if arg is not None else _normalize_addr(os.getenv("HL_ADDRESS") or "")
     if not addr:
         raise RuntimeError("Missing HL_ADDRESS (set it in .env or pass as a CLI arg).")
     if not _is_valid_addr(addr):
@@ -216,6 +229,12 @@ def get_hl_private_key() -> Tuple[str, str]:
     """
     Returns (private_key, source). private_key is always 0x + 64 hex chars.
     """
+    if IS_TESTNET:
+        raw = _testnet_value("HL_TESTNET_PRIVATE_KEY")
+        if not _is_valid_pk(raw):
+            raise RuntimeError("Invalid HL_TESTNET_PRIVATE_KEY format (must be 64 hex chars).")
+        return _normalize_pk(raw), "HL_TESTNET_PRIVATE_KEY"
+
     sources = bootstrap_hl_env()
 
     raw = os.environ.get("HYPERLIQUID_PRIVATE_KEY", "") or os.environ.get("HL_PRIVATE_KEY", "")
