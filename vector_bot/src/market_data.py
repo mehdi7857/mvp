@@ -34,6 +34,18 @@ _INTERVAL_MS: Dict[str, int] = {
 }
 
 
+BAR_15M_MS = _INTERVAL_MS["15m"]
+SIGNAL_MAX_AGE_MS = 120_000  # after this the closed candle is too old to trade on
+
+
+def closed_15m(candles: List[Dict[str, Any]], bar: int) -> List[Dict[str, Any]]:
+    """Candles that closed before the candle opened at `bar`. Raises while the last one is missing."""
+    done = [c for c in candles if c["t"] < bar]
+    if not done or done[-1]["t"] != bar - BAR_15M_MS:
+        raise RuntimeError("last closed 15m candle is not available yet")
+    return done
+
+
 def _safe_float(x: Any) -> Optional[float]:
     try:
         return float(x)

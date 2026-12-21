@@ -14,6 +14,7 @@ os.environ["VECTOR_NETWORK"] = "testnet"  # before any src import
 from src import live_runner, network  # noqa: E402
 from src.trade.config_live import LiveConfig  # noqa: E402
 from src.trade.plan_types import TradePlan  # noqa: E402
+from src.trade.risk import day_start  # noqa: E402
 from src.trade.state_store import OPEN  # noqa: E402
 
 if not network.IS_TESTNET:
@@ -23,6 +24,7 @@ if not network.IS_TESTNET:
 def show(trader):
     b, coin = trader.broker, trader.coin
     print(f"account={b.address} phase={trader.state.phase} position={b.position(coin)} mid={b.mid(coin)} "
+          f"equity={b.equity()} realized_today={b.realized_pnl(day_start(trader._now())):.4f} "
           f"trigger_orders={[(o['oid'], o['triggerPx'], o['sz'], o['cloid']) for o in b.trigger_orders(coin)]}")
 
 
@@ -48,7 +50,7 @@ def smoke(trader, notional, hold):
         trader.enter(TradePlan(trader.coin, "SMOKE", "LONG", mid, mid * 0.97, mid * 1.05, notional, []),
                      notional, None)
         if not trader.busy:
-            raise SystemExit("SMOKE_FAIL | entry skipped or rejected; is the testnet account funded?")
+            raise SystemExit("SMOKE_FAIL | entry skipped or rejected; the smoke trade needs about 70 USD of testnet equity")
     protected = wait(trader, lambda: not trader.busy or (trader.state.phase == OPEN and trader.stop_verified), 90)
     if trader.state.phase == OPEN:
         show(trader)

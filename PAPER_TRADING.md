@@ -22,3 +22,8 @@ a hypothetical exit fee. Add realized net and estimated open net for combined ne
 
 The simulator does not model funding transfers, spread, order book depth, partial fills,
 liquidation or price movements between observations. Logs and state stay local.
+
+Vector signals use the last closed 15m candle and are skipped if it closed more than 2 minutes ago.
+Results from before this change used the forming candle and are not comparable. Before the first run,
+close or note any open paper position, then move `logs/state_dev.json` and `logs/trade_journal.jsonl`
+aside. Paper runs do not apply the daily loss limit, because they have no account equity.

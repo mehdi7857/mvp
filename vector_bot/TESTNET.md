@@ -24,5 +24,10 @@ Testnet has its own credentials, state folder (`logs/testnet/`) and lock.
 | 6 | during a `--hold 120`, disconnect the network for a minute | the stop stays on the exchange; the bot recovers |
 | 7 | `python -m run_testnet run` | the real strategy loop for several days |
 
+Every entry, `smoke` included, must fit the daily loss limit: 1% of the account's equity at 00:00 UTC
+(`DAILY_LOSS_LIMIT`). The trade's estimated loss at its stop, with fees, counts before it is opened.
+`smoke` therefore needs about 70 USD of testnet equity. The limit counts closed profit and fees of the
+whole account. It does not count funding, does not close an open trade, and a price gap can exceed it.
+
 Keep the log of each step for review. Testnet prices and liquidity differ from mainnet, so step 7 tests
 order handling, not profitability. The Bitget and CoinGecko context figures always describe the real market.

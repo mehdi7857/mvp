@@ -17,6 +17,7 @@ from uuid import uuid4
 
 from src.trade.alerts import alert
 from src.trade.exit_manager import check_exit
+from src.trade.risk import day_start, entry_refusal
 from src.trade.state_store import (ENTRY_PENDING, EXIT_PENDING, FLAT, OPEN, PositionState,
                                    load_state, save_state)
 
@@ -109,6 +110,12 @@ class LiveTrader:
             print("ENTRY_SKIPPED | price beyond stop or target, or size below the minimum", flush=True)
             return self.mark_bar(bar)
         now = self._now()
+        planned_loss = size * (abs(mid - plan.sl) + 2 * mid * self.cfg.TAKER_FEE)
+        refusal = entry_refusal(self.broker.equity(), self.broker.realized_pnl(day_start(now)),
+                                planned_loss, self.cfg.DAILY_LOSS_LIMIT)
+        if refusal:
+            alert(f"entry refused | {refusal}")
+            return self.mark_bar(bar)
         pending = PositionState(
             phase=ENTRY_PENDING, account=self.broker.address, symbol=self.coin, side=plan.direction,
             size=size, requested=size, entry_px=mid, sl_px=float(plan.sl), tp_px=float(plan.tp), opened_ms=now,

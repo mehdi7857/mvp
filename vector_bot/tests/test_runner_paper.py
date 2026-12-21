@@ -21,7 +21,7 @@ class VectorPaperTest(unittest.TestCase):
                 patch.object(runner, "get_ohlc", side_effect=ticks + [KeyboardInterrupt()]):
             with self.assertRaises(KeyboardInterrupt):
                 runner.main()
-            compute.assert_called_once()
+            compute.assert_called_once_with(runner.LiveConfig(), ts)
             rows = [json.loads(line) for line in Path("logs/trade_journal.jsonl").read_text().splitlines()]
             self.assertEqual([r["event"] for r in rows], ["CANDLE", "PLAN", "ENTRY", "EXIT"])
             self.assertEqual(rows[2]["notional_usd"], 100)

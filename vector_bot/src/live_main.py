@@ -6,7 +6,7 @@ from src.trade.execution_engine import build_plan
 
 from src.broker.paper_broker import PaperBroker
 
-from src.market_data import get_ohlc, resolve_coin_for_hyperliquid
+from src.market_data import closed_15m, get_ohlc, resolve_coin_for_hyperliquid
 from src.trade.indicators import atr_wilder
 from src.trade.regime import compute_atr_ratio_regime
 from src.trade.bias_adapter import get_htf_bias
@@ -25,7 +25,8 @@ def run_once():
     cfg = LiveConfig()
 
     # ---------- 15m (execution TF) ----------
-    candles_15m = get_ohlc(cfg.symbol, "15m", limit=320, validate_coin=True)
+    candles_15m = get_ohlc(cfg.symbol, "15m", limit=321, validate_coin=True)
+    candles_15m = closed_15m(candles_15m, candles_15m[-1]["t"])
     last_candle_15m = candles_15m[-1]
     last_close_15m = float(last_candle_15m["c"])
     atr_15m = atr_wilder(candles_15m, length=14)

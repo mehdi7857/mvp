@@ -7,7 +7,7 @@ from pathlib import Path
 
 from src.network import IS_TESTNET, NETWORK
 from src.trade.config_live import LiveConfig
-from src.market_data import get_ohlc, resolve_coin_for_hyperliquid
+from src.market_data import SIGNAL_MAX_AGE_MS, closed_15m, get_ohlc, resolve_coin_for_hyperliquid
 from src.trade.live_trader import BAR_MS, LiveTrader
 from src.trade.alerts import alert
 from src.trade.runner_lock import acquire
@@ -26,8 +26,9 @@ from src.trade.bias_adapter import get_htf_bias
 from src.trade.triggers import rejection_candle, breakout_trigger, touched_level, range_high_low
 
 
-def _compute_plan(cfg: LiveConfig):
-    candles_15m = get_ohlc(cfg.symbol, "15m", limit=320, validate_coin=True)
+def _compute_plan(cfg: LiveConfig, bar: int):
+    """Plan from the candle that closed when `bar` opened."""
+    candles_15m = closed_15m(get_ohlc(cfg.symbol, "15m", limit=321, validate_coin=True), bar)
     last_candle_15m = candles_15m[-1]
     last_close_15m = float(last_candle_15m["c"])
     atr_15m = atr_wilder(candles_15m, length=14)
@@ -147,7 +148,10 @@ def _flat_poll(cfg, last_bar):
     if last_bar is not None and ts <= last_bar:
         return None
     print(f"NEW 15m candle detected | ts={ts}")
-    return ts, _compute_plan(cfg)[0]
+    if int(time.time() * 1000) - ts > SIGNAL_MAX_AGE_MS:
+        print("SIGNAL_SKIPPED | candle closed too long ago; waiting for the next one")
+        return ts, None
+    return ts, _compute_plan(cfg, ts)[0]
 
 
 def run_paper(cfg):
@@ -162,6 +166,7 @@ def run_paper(cfg):
                     PaperBroker().execute(plan, cfg)
         except Exception as exc:
             print(f"POLL_RETRY error={type(exc).__name__}: {exc}", flush=True)
+            time.sleep(4)
         time.sleep(1)
 
 
@@ -194,6 +199,8 @@ def run_live(cfg):
             except Exception as exc:
                 report = alert if trader.busy else print
                 report(f"POLL_RETRY phase={trader.state.phase} error={type(exc).__name__}")
+                if not trader.busy:
+                    time.sleep(4)
             time.sleep(1)
     finally:
         lock.close()

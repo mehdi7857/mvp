@@ -15,6 +15,8 @@ class LiveConfig:
     RISK_PCT: float = 0.01
     MAX_NOTIONAL_USD: float = 100.0
     MAX_POSITIONS: int = 1
+    DAILY_LOSS_LIMIT: float = 0.01   # share of the equity at 00:00 UTC; see risk.py
+    TAKER_FEE: float = 0.00045
 
     # locked rules (official framework)
     KIJUN_LEN_4H: int = 52

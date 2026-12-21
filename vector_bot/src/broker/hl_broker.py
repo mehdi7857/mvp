@@ -137,6 +137,14 @@ class HyperliquidBroker:
                 return float(row["position"]["szi"])
         return 0.0
 
+    def equity(self) -> float:
+        return float(self.info.user_state(self.address)["marginSummary"]["accountValue"])
+
+    def realized_pnl(self, since_ms: int) -> float:
+        """Closed profit minus fees since then, for the whole account. Funding is not included."""
+        fills = [f for f in self._fills(None, since_ms) if f["time"] >= since_ms]
+        return sum(float(f["closedPnl"]) - float(f["fee"]) for f in fills)
+
     def mid(self, coin: str) -> float:
         book = self.info.l2_snapshot(coin)
         if abs(time.time() * 1000 - book["time"]) > 20_000:
@@ -165,7 +173,7 @@ class HyperliquidBroker:
                 result.append({**row, "cloid": found["order"].get("cloid") if found else None})
         return result
 
-    def _fills(self, coin: str, since_ms: int) -> list[dict]:
+    def _fills(self, coin: Optional[str], since_ms: int) -> list[dict]:
         """All fills since then. One reply holds at most 2000, so continue from the last time."""
         seen: Dict[int, dict] = {}
         start = since_ms
@@ -173,7 +181,7 @@ class HyperliquidBroker:
             page = self.info.user_fills_by_time(self.address, start)
             seen.update((f["tid"], f) for f in page)
             if len(page) < 2000:
-                return [f for f in seen.values() if f["coin"] == coin]
+                return [f for f in seen.values() if coin in (None, f["coin"])]
             newest = max(f["time"] for f in page)
             if newest <= start:
                 raise RuntimeError("fill history cannot be paged further")

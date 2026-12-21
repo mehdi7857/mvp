@@ -19,6 +19,7 @@ from src.trade import alerts, live_trader, runner_lock
 from src.trade.config_live import LiveConfig
 from src.trade.live_trader import LiveTrader
 from src.trade.plan_types import TradePlan
+from src.trade.risk import entry_refusal
 from src.trade.state_store import (ENTRY_PENDING, EXIT_PENDING, FLAT, OPEN, PositionState,
                                    load_state, save_state)
 
@@ -32,7 +33,7 @@ class Exchange:
         self.now, self.px, self.szi = T0, 100.0, 0.0
         self.orders, self.fills, self.sent = {}, [], []
         self.visible_at, self.down, self.behaviour, self.fill_px = 0, set(), [], 100.5
-        self.expires, self.cancels = None, []
+        self.expires, self.cancels, self.equity = None, [], 10_000.0
 
     # Exchange side
     def set_expires_after(self, ms): self.expires = ms
@@ -48,7 +49,8 @@ class Exchange:
         rec["status"] = "filled" if size == rec["sz"] else "canceled"
         if size:
             self.fills.append({"oid": rec["oid"], "sz": str(size), "coin": "BTC", "px": str(self.fill_px),
-                               "tid": len(self.fills), "time": int(self.now * 1000)})
+                               "tid": len(self.fills), "time": int(self.now * 1000),
+                               "closedPnl": "0", "fee": "0"})
 
     def order(self, coin, buy, sz, px, kind, reduce_only=False, cloid=None):
         rec = dict(oid=len(self.sent), buy=buy, sz=sz, px=px, reduce_only=reduce_only,
@@ -80,7 +82,8 @@ class Exchange:
     def user_state(self, address):
         self._check("position")
         szi = self.szi if self.now >= self.visible_at else 0
-        return {"assetPositions": [{"position": {"coin": "BTC", "szi": str(szi)}}] if szi else []}
+        return {"assetPositions": [{"position": {"coin": "BTC", "szi": str(szi)}}] if szi else [],
+                "marginSummary": {"accountValue": str(self.equity)}}
 
     def l2_snapshot(self, coin):
         self._check("book")
@@ -257,6 +260,49 @@ class LiveTraderTest(unittest.TestCase):
         self.x.px = 111
         self.steps(t, 7)
         self.assertEqual((t.state.phase, self.x.szi), (FLAT, 2))
+
+    # ---- daily loss limit
+    def lose(self, usd, fee=0.0, at=T0, tid=-1):
+        self.x.fills.append(dict(oid=-1, sz="1", px="1", coin="ETH", tid=tid, time=int(at * 1000),
+                                 closedPnl=str(-usd), fee=str(fee)))
+
+    def test_daily_limit_blocks_until_next_utc_day(self):
+        midnight = T0 // 86400 * 86400
+        self.x.equity = 990.0
+        self.lose(500, at=midnight - 1)         # yesterday does not count
+        self.lose(9, fee=1, tid=-2)             # 10 of 1000: the whole 1 %
+        t = self.trader()
+        t.enter(PLAN, 100, 1)
+        self.assertEqual((t.state.phase, t.state.last_bar, self.x.sent), (FLAT, 1, []))
+        t = self.trader()                       # a restart does not reset it
+        t.enter(PLAN, 100, 2)
+        self.assertEqual(self.x.sent, [])
+        self.x.now = midnight + 86400
+        t.enter(PLAN, 100, 3)
+        self.assertEqual(t.state.phase, OPEN)
+
+    def test_trade_must_fit_the_rest_of_the_daily_limit(self):
+        for lost, sent in ((4.8, 2), (5.0, 0)):  # stop costs 5.09 of a 10 USD limit
+            with self.subTest(lost):
+                self.x = Exchange()
+                Path(self.path).unlink(missing_ok=True)
+                self.x.equity = 1000 - lost
+                self.lose(lost)
+                self.trader().enter(PLAN, 100, 1)
+                self.assertEqual(len(self.x.sent), sent)
+
+    def test_limit_is_a_share_of_the_equity_at_the_start_of_the_day(self):
+        self.assertIsNone(entry_refusal(990.05, -9.95, 0.04, 0.01))         # 1 % of 1000, not of 990
+        self.assertIn("reached", entry_refusal(990.0, -10.0, 0.0, 0.01))
+        self.assertIsNotNone(entry_refusal(1010.0, 10.0, 10.01, 0.01))      # profit adds no budget
+
+    def test_limit_fails_closed(self):
+        self.x.equity = 0.0
+        self.trader().enter(PLAN, 100, 1)
+        self.x.down = {"fills"}
+        with self.assertRaises(ConnectionError):
+            self.trader().enter(PLAN, 100, 1)
+        self.assertEqual(self.x.sent, [])
 
     # ---- third review
     def partial_then_full(self):
@@ -498,7 +544,8 @@ class LiveTraderTest(unittest.TestCase):
         self.assertEqual((t.state.phase, self.stops()[1]["status"]), (FLAT, "canceled"))
 
     def test_partial_fill_history_pagination(self):
-        old = [{"oid": -1, "sz": "1", "px": "1", "coin": "BTC", "tid": -1 - n, "time": int(T0 * 1000) - 5000 + n}
+        old = [{"oid": -1, "sz": "1", "px": "1", "coin": "BTC", "tid": -1 - n, "time": int(T0 * 1000) - 5000 + n,
+                "closedPnl": "0", "fee": "0"}
                for n in range(4500)]
         self.x.fills, self.x.behaviour = old, [0.5]
         with patch.object(self.x, "_fill", side_effect=self.x._fill):
