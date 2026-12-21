@@ -19,6 +19,9 @@ class PositionState:
     symbol: str = ""
     side: str = ""                  # "LONG" or "SHORT"
     size: float = 0.0               # what this bot still owns, in base units
+    requested: float = 0.0          # entry size we asked for
+    exited: float = 0.0             # confirmed closed by our own exit orders
+    entry_final: bool = False       # the entry can no longer fill any further
     excess: float = 0.0             # same-side exposure on the exchange that is not ours
     entry_px: float = 0.0
     sl_px: float = 0.0
@@ -43,7 +46,7 @@ class PositionState:
             if minimum_exclusive is not None and v <= minimum_exclusive:
                 raise ValueError(f"{name} must be > {minimum_exclusive}")
 
-        for name in ("size", "excess", "entry_px", "sl_px", "tp_px", "opened_ms",
+        for name in ("size", "requested", "exited", "excess", "entry_px", "sl_px", "tp_px", "opened_ms",
                      "order_deadline_ms", "stop_deadline_ms"):
             number(name)
         if self.last_bar is not None:
@@ -52,6 +55,8 @@ class PositionState:
             v = getattr(self, name)
             if v is not None and not (isinstance(v, str) and len(v) == 34 and v.startswith("0x")):
                 raise ValueError(f"{name} is not a client order id")
+        if not isinstance(self.entry_final, bool):
+            raise ValueError("entry_final is not a boolean")
         if self.phase == FLAT:
             return
         if self.phase not in (ENTRY_PENDING, OPEN, EXIT_PENDING):
@@ -60,7 +65,7 @@ class PositionState:
             raise ValueError("missing side, account or symbol")
         for name in ("entry_px", "sl_px", "tp_px", "opened_ms"):
             number(name, 0)
-        if self.excess < 0 or self.size < 0 or (self.size == 0 and self.phase != EXIT_PENDING):
+        if self.requested <= 0 or self.exited < 0 or self.excess < 0 or self.size < 0 or (self.size == 0 and self.phase != EXIT_PENDING):
             raise ValueError("bad size")
         low, high = (self.sl_px, self.tp_px) if self.side == "LONG" else (self.tp_px, self.sl_px)
         if not low < high:

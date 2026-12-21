@@ -258,6 +258,107 @@ class LiveTraderTest(unittest.TestCase):
         self.steps(t, 7)
         self.assertEqual((t.state.phase, self.x.szi), (FLAT, 2))
 
+    # ---- third review
+    def partial_then_full(self):
+        """The entry really filled 1.0, but the first answers show 0.3."""
+        t = self.pending()
+        rec = self.x.sent[0]
+        rec["status"], self.x.szi = "canceled", 0.3
+        self.x.fills[0]["sz"] = "0.3"
+        self.steps(t)
+        self.assertEqual((t.state.size, self.stops()[0]["sz"]), (0.3, 0.3))
+        rec["status"], self.x.szi = "filled", 1.0
+        self.x.fills[0]["sz"] = "1.0"
+        return t
+
+    def test_late_part_of_entry_fill_is_ours_and_protected(self):
+        t = self.partial_then_full()
+        self.steps(t)
+        self.assertEqual((t.state.size, t.state.excess, self.stops()[-1]["sz"]), (1.0, 0.0, 1.0))
+        self.steps(t, 2)
+        self.assertEqual([s["status"] for s in self.stops()], ["canceled", "open"])
+        self.x.px = 94
+        self.steps(t, 7)
+        self.assertEqual((t.state.phase, self.x.szi), (FLAT, 0))
+
+    def test_late_fill_during_exit_is_closed_too(self):
+        t = self.partial_then_full()
+        self.x.px = 94
+        t._begin_exit("TEST")
+        self.steps(t, 7)
+        self.assertEqual((t.state.phase, self.x.szi), (FLAT, 0))
+
+    def test_late_fill_after_restart_is_ours(self):
+        self.partial_then_full()
+        t = self.trader()
+        self.steps(t)
+        self.assertEqual((t.state.size, t.state.excess), (1.0, 0.0))
+
+    def test_size_above_request_or_after_the_window_is_foreign(self):
+        t = self.partial_then_full()
+        self.x.szi = 1.5
+        self.steps(t)
+        self.assertEqual((t.state.size, t.state.excess), (1.0, 0.5))
+        self.x = Exchange()
+        Path(self.path).unlink()
+        self.x.behaviour = [0.5]
+        t = self.opened()
+        self.steps(t, 45)
+        self.x.szi = 0.8
+        self.steps(t)
+        self.assertEqual((t.state.size, round(t.state.excess, 6)), (0.5, 0.3))
+
+    def test_old_stop_survives_until_replacement_is_verified(self):
+        t = self.opened()
+        self.steps(t)
+        self.stops()[0]["sz"] = 0.5             # needs replacing
+
+        def timeout(*a, **k):                   # accepted or not? nobody knows
+            self.x.sent.append(dict(oid=len(self.x.sent), stop=True, reduce_only=True, buy=False, sz=1,
+                                    status="lost", kind=a[4], cloid=k["cloid"].to_raw()))
+            raise TimeoutError
+        with patch.object(self.x, "order", side_effect=timeout):
+            self.steps(t, 30)
+        self.assertEqual((self.stops()[0]["status"], self.x.cancels), ("open", []))
+        self.steps(t, 15)
+        self.assertEqual([s["status"] for s in self.stops()], ["canceled", "lost", "open"])
+        self.assertEqual(t.state.phase, OPEN)
+
+    def test_old_stop_survives_rejected_replacement(self):
+        t = self.opened()
+        self.stops()[0]["sz"] = 0.5
+        self.x.down, self.x.behaviour = {"stop"}, [0]
+        self.steps(t)
+        self.assertEqual((t.state.phase, self.stops()[0]["status"]), (EXIT_PENDING, "open"))
+
+    def test_unknown_exit_is_retried_within_a_fixed_time(self):
+        for excess, limit in ((0, 14), (2, 42)):
+            with self.subTest(excess=excess):
+                self.x = Exchange()
+                Path(self.path).unlink(missing_ok=True)
+                t = self.opened()
+                self.x.szi += excess
+                self.steps(t)
+                self.x.px, self.x.behaviour = 94, ["lost"]
+                self.steps(t)
+                exits = lambda: [o for o in self.x.sent if o["reduce_only"] and not o["stop"]]
+                self.steps(t, 5)
+                self.assertEqual((len(exits()), self.stops()[0]["status"]), (1, "open"))
+                self.steps(t, limit - 5)
+                self.assertEqual((len(exits()), self.x.szi), (2, excess))
+                self.steps(t, 5)
+                self.assertEqual((t.state.phase, self.x.szi), (FLAT, excess))
+
+    def test_unknown_exit_that_partly_filled_closes_only_the_rest(self):
+        t = self.opened()
+        self.x.px, self.x.behaviour = 94, [0.4]
+        with patch.object(self.x, "query_order_by_cloid", side_effect=ConnectionError):
+            self.steps(t, 14)
+        exits = [o["sz"] for o in self.x.sent if o["reduce_only"] and not o["stop"]]
+        self.assertEqual(exits, [1.0, 0.6])
+        self.steps(t, 7)
+        self.assertEqual((t.state.phase, self.x.szi), (FLAT, 0))
+
     # ---- second review
     def pending(self):
         t = self.trader()
@@ -364,7 +465,7 @@ class LiveTraderTest(unittest.TestCase):
                 Path(self.path).unlink(missing_ok=True)
                 t = self.opened()
                 self.stops()[0][field] = value
-                self.steps(t, 2)
+                self.steps(t, 3)
                 self.assertEqual([s["status"] for s in self.stops()], ["canceled", "open"])
 
     def test_exit_fill_but_exchange_position_remains(self):

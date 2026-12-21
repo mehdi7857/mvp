@@ -5,6 +5,7 @@ Rules:
 - An unknown order outcome is never treated as flat. A position that shows up while our
   entry is unresolved is protected at once, whatever the order endpoint says.
 - The stop rests on the exchange. The local check is a second line.
+- A stop is cancelled only after its replacement is confirmed active.
 - FLAT needs the exchange to agree: position gone and none of our stops left.
 - step() does bounded work, so one failing endpoint cannot freeze the loop.
 """
@@ -22,6 +23,7 @@ from src.trade.state_store import (ENTRY_PENDING, EXIT_PENDING, FLAT, OPEN, Posi
 BAR_MS = 900_000
 ORDER_TTL_MS = 10_000        # the exchange refuses to accept the order after this
 SETTLE_MS = 30_000           # allowance for queries that lag behind the exchange
+EXIT_RETRY_MS = 2_000        # added to the order deadline when nothing on the account is foreign
 STOP_UNVERIFIED_MS = 120_000
 ZERO_READS = 3
 EPS = 1e-9
@@ -57,6 +59,8 @@ class LiveTrader:
     def _reset_counters(self):
         self.zero_reads = self.stop_failures = 0
         self.stop_ok_ms = self._now()
+        self.stop_verified = False
+        self.extra_stops = True  # look for stops to remove once ours is confirmed
 
     def _check_side(self, size):
         if self.state.phase != FLAT and size and (size > 0) != (self.state.side == "LONG"):
@@ -79,7 +83,7 @@ class LiveTrader:
         self._save()
 
     def _our_stops(self):
-        return [o for o in self.broker.protective_orders(self.coin) if (o["cloid"] or "").startswith(TAG)]
+        return [o for o in self.broker.trigger_orders(self.coin) if (o["cloid"] or "").startswith(TAG)]
 
     # ---- entry
     def mark_bar(self, bar):
@@ -91,14 +95,14 @@ class LiveTrader:
             raise RuntimeError("already in a trade")
         if self.broker.position(self.coin):
             raise SystemExit("STOP | unknown position appeared on the exchange; refusing to add to it")
-        leftovers = self.broker.protective_orders(self.coin)
+        leftovers = self.broker.trigger_orders(self.coin)
         for order in leftovers:
             if (order["cloid"] or "").startswith(TAG):
                 self.broker.cancel(self.coin, order["oid"], self._now() + ORDER_TTL_MS)
             else:
-                alert(f"a reduce-only trigger order (oid {order['oid']}) that is not ours would hit a new trade")
+                alert(f"a trigger order (oid {order['oid']}) that is not ours would hit a new trade")
         if leftovers:
-            raise RuntimeError("no entry while old protective orders exist")
+            raise RuntimeError("no entry while old trigger orders exist")
         mid = self.broker.mid(self.coin)
         size = self.broker.size_for(self.coin, notional, mid * (1 + self.cfg.ENTRY_SLIPPAGE))
         if not min(plan.sl, plan.tp) < mid < max(plan.sl, plan.tp) or size * mid < self.cfg.MIN_NOTIONAL_USD:
@@ -107,7 +111,7 @@ class LiveTrader:
         now = self._now()
         pending = PositionState(
             phase=ENTRY_PENDING, account=self.broker.address, symbol=self.coin, side=plan.direction,
-            size=size, entry_px=mid, sl_px=float(plan.sl), tp_px=float(plan.tp), opened_ms=now,
+            size=size, requested=size, entry_px=mid, sl_px=float(plan.sl), tp_px=float(plan.tp), opened_ms=now,
             entry_cloid=new_cloid(), order_deadline_ms=now + ORDER_TTL_MS, last_bar=bar)
         save_state(pending, self.path)  # must succeed, or nothing is sent
         self.state = pending
@@ -174,16 +178,37 @@ class LiveTrader:
 
     def _opened(self, filled, position):
         self.state = replace(self.state, phase=OPEN, size=filled, opened_ms=self._now(),
+                             entry_final=filled >= self.state.requested - EPS,
                              excess=max(0.0, abs(position or 0.0) - filled))
+        if position is not None:
+            self._claim(abs(position))
         self._reset_counters()
         print(f"ENTRY_FILLED | side={self.state.side} size={filled}", flush=True)
         self._save()
+
+    def _claim(self, size) -> bool:
+        """The first answer about an entry may show only part of the fill. Until the entry
+        cannot grow any more, position up to the requested size is ours, not foreign.
+        Returns True if our size grew."""
+        s = self.state
+        if s.entry_final:
+            return False
+        before = s.size
+        s.size = max(s.size, min(size, s.requested - s.exited))
+        s.excess = max(0.0, size - s.size)
+        s.entry_final = (s.size + s.exited >= s.requested - EPS
+                         or self._now() > s.order_deadline_ms + SETTLE_MS)
+        if s.size > before + EPS:
+            alert(f"entry filled further: our size is now {s.size}")
+        if s.size > before + EPS or s.entry_final:
+            self._save()
+        return s.size > before + EPS
 
     def _manage_open(self):
         s = self.state
         followed = False
         # Each part is independent: a failure in one must not skip the others.
-        for part in (self._protect, self._follow, self._learn_entry):
+        for part in (self._protect, self._follow, self._learn_entry, self._drop_extra_stops):
             try:
                 part()
                 followed = followed or part == self._follow
@@ -210,6 +235,8 @@ class LiveTrader:
                 self._begin_exit("POSITION_GONE")
             return
         self.zero_reads = 0
+        if self._claim(size):
+            self._protect()  # the resting stop is now too small
         excess = max(0.0, size - s.size)
         if excess > EPS:
             alert(f"exchange position {size} is larger than this bot's {s.size}; managing only ours")
@@ -237,12 +264,21 @@ class LiveTrader:
                 and float(order["sz"]) >= s.size - EPS)
 
     def _stop_verified(self):
-        self.stop_failures, self.stop_ok_ms = 0, self._now()
+        self.stop_failures, self.stop_ok_ms, self.stop_verified = 0, self._now(), True
+
+    def _drop_extra_stops(self):
+        """Remove superseded stops, but only while the current one is confirmed active."""
+        if not self.extra_stops or not self.stop_verified:
+            return
+        extra = [o for o in self._our_stops() if o["cloid"] != self.state.stop_cloid]
+        for order in extra:
+            self.broker.cancel(self.coin, order["oid"], self._now() + ORDER_TTL_MS)
+        self.extra_stops = bool(extra)  # look again until they are really gone
 
     def _protect(self):
         """Keep one correct reduce-only stop resting on the exchange."""
         s = self.state
-        wrong = None
+        self.stop_verified = False
         if s.stop_cloid:
             status, order = self.broker.order_info(s.stop_cloid)
             if status == "open" and self._stop_is_right(order):
@@ -255,10 +291,9 @@ class LiveTrader:
             alert(f"protective stop is not right (status={status})")
             if self.stop_failures >= 3 or (status or "").lower().endswith("rejected"):
                 return self._begin_exit("STOP_UNAVAILABLE")
-            wrong = order["oid"] if status == "open" else None
         try:  # a stop whose id was lost (disk failure, crash) is adopted, not duplicated
             for order in self._our_stops():
-                if order["oid"] != wrong and self._stop_is_right(order):
+                if self._stop_is_right(order):
                     s.stop_cloid = order["cloid"]
                     self._save()
                     return self._stop_verified()
@@ -272,8 +307,7 @@ class LiveTrader:
             alert("exchange rejected the protective stop")
             s.stop_cloid = None
             return self._begin_exit("STOP_REJECTED")
-        if wrong is not None:
-            self.broker.cancel(self.coin, wrong, self._now() + ORDER_TTL_MS)
+        self.extra_stops = True  # the previous stop stays until this one is verified
 
     # ---- exit
     def _manage_exit(self):
@@ -286,21 +320,29 @@ class LiveTrader:
                 alert(f"exit status unavailable: {type(exc).__name__}")
             if filled is not None:
                 s.exit_cloid = None
+                s.exited += filled
                 s.size = s.size - filled if s.size - filled > EPS else 0.0
                 self._save()
 
         size = self.broker.position(self.coin)  # always ask before believing we are out
         self._check_side(size)
+        self._claim(abs(size))
         left = max(0.0, abs(size) - s.excess)
         if left <= EPS:
             self.zero_reads += 1
             settled = self._now() - s.opened_ms > SETTLE_MS
-            if self.zero_reads >= ZERO_READS and (s.size == 0 or settled):
+            if self.zero_reads >= ZERO_READS and s.entry_final and (s.size == 0 or settled):
                 self._finish(abs(size))
             return
         self.zero_reads = 0
         if s.exit_cloid:
-            return
+            # The order cannot execute after its deadline, so the position itself is the answer.
+            # With foreign size on the account wait longer: a stale read could close some of it.
+            if self._now() <= s.order_deadline_ms + (SETTLE_MS if s.excess else EXIT_RETRY_MS):
+                return
+            alert(f"exit outcome unknown and {left} still open; sending a new exit")
+            closed = max(0.0, s.size - left)
+            s.exited, s.size, s.exit_cloid = s.exited + closed, s.size - closed, None
         if s.size == 0:
             if self._now() <= s.order_deadline_ms + SETTLE_MS:
                 return  # probably a lagging position query; the stop stays in place

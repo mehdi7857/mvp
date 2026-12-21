@@ -155,11 +155,11 @@ class HyperliquidBroker:
         found = self._unwrap(self.info.query_order_by_cloid(self.address, Cloid.from_str(cloid)))
         return (found["status"], found["order"]) if found else (None, None)
 
-    def protective_orders(self, coin: str) -> list[dict]:
-        """Resting reduce-only trigger orders. The list has no cloid, so each is looked up."""
+    def trigger_orders(self, coin: str) -> list[dict]:
+        """Resting trigger orders. The list has no cloid, so each is looked up."""
         result = []
         for row in self.info.frontend_open_orders(self.address):
-            if row["coin"] == coin and row["isTrigger"] and row["reduceOnly"]:
+            if row["coin"] == coin and row["isTrigger"]:
                 found = self._unwrap(self.info.query_order_by_oid(self.address, row["oid"]))
                 result.append({**row, "cloid": found["order"].get("cloid") if found else None})
         return result
