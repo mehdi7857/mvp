@@ -31,3 +31,7 @@ class LiveConfig:
 
     # Exchange constraints
     MIN_NOTIONAL_USD: float = 10.0
+
+    # Worst price accepted versus mid (a limit, not an expected cost)
+    ENTRY_SLIPPAGE: float = 0.01
+    EXIT_SLIPPAGE: float = 0.01

@@ -1,57 +1,102 @@
-﻿# src/trade/state_store.py
+# src/trade/state_store.py
+"""Durable record of the single live trade. Saved before any order is sent."""
 from __future__ import annotations
 
 import json
+import math
 import os
-import time
-from dataclasses import dataclass, asdict
-from typing import Any, Dict, Optional
+import tempfile
+from dataclasses import asdict, dataclass, fields
+from typing import Optional
 
-
-DEFAULT_STATE_PATH = os.path.join("logs", "state.json")
+FLAT, ENTRY_PENDING, OPEN, EXIT_PENDING = "FLAT", "ENTRY_PENDING", "OPEN", "EXIT_PENDING"
 
 
 @dataclass
 class PositionState:
-    in_position: bool = False
+    phase: str = FLAT
+    account: str = ""
     symbol: str = ""
-    side: str = ""          # "LONG" or "SHORT"
-    size: float = 0.0       # base size (e.g., BTC)
+    side: str = ""                  # "LONG" or "SHORT"
+    size: float = 0.0               # what this bot still owns, in base units
+    excess: float = 0.0             # same-side exposure on the exchange that is not ours
     entry_px: float = 0.0
     sl_px: float = 0.0
     tp_px: float = 0.0
-    opened_ts_utc: float = 0.0
-    last_oid: Optional[int] = None
+    opened_ms: int = 0
+    entry_cloid: Optional[str] = None
+    stop_cloid: Optional[str] = None
+    exit_cloid: Optional[str] = None
+    order_deadline_ms: int = 0      # entry/exit order cannot execute after this
+    stop_deadline_ms: int = 0
+    last_bar: Optional[int] = None  # last 15m candle already acted on
+
+    @property
+    def in_position(self) -> bool:
+        return self.phase in (OPEN, EXIT_PENDING)
+
+    def validate(self) -> None:
+        def number(name, minimum_exclusive=None):
+            v = getattr(self, name)
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+                raise ValueError(f"{name} is not a finite number")
+            if minimum_exclusive is not None and v <= minimum_exclusive:
+                raise ValueError(f"{name} must be > {minimum_exclusive}")
+
+        for name in ("size", "excess", "entry_px", "sl_px", "tp_px", "opened_ms",
+                     "order_deadline_ms", "stop_deadline_ms"):
+            number(name)
+        if self.last_bar is not None:
+            number("last_bar", 0)
+        for name in ("entry_cloid", "stop_cloid", "exit_cloid"):
+            v = getattr(self, name)
+            if v is not None and not (isinstance(v, str) and len(v) == 34 and v.startswith("0x")):
+                raise ValueError(f"{name} is not a client order id")
+        if self.phase == FLAT:
+            return
+        if self.phase not in (ENTRY_PENDING, OPEN, EXIT_PENDING):
+            raise ValueError(f"unknown phase {self.phase!r}")
+        if self.side not in ("LONG", "SHORT") or not self.account or not self.symbol:
+            raise ValueError("missing side, account or symbol")
+        for name in ("entry_px", "sl_px", "tp_px", "opened_ms"):
+            number(name, 0)
+        if self.excess < 0 or self.size < 0 or (self.size == 0 and self.phase != EXIT_PENDING):
+            raise ValueError("bad size")
+        low, high = (self.sl_px, self.tp_px) if self.side == "LONG" else (self.tp_px, self.sl_px)
+        if not low < high:
+            raise ValueError("stop and target are on the wrong sides")
+        if self.phase == ENTRY_PENDING and not self.entry_cloid:
+            raise ValueError("pending entry without a client order id")
 
 
-def load_state(path: str = DEFAULT_STATE_PATH) -> PositionState:
+def load_state(path: str) -> PositionState:
+    """Missing file means flat. Anything unreadable or invalid raises: it may hide a position."""
     if not os.path.exists(path):
         return PositionState()
     try:
         with open(path, "r", encoding="utf-8") as f:
             raw = json.load(f)
-        if not isinstance(raw, dict):
-            return PositionState()
-        # tolerate missing/extra fields
-        ps = PositionState()
-        for k, v in raw.items():
-            if hasattr(ps, k):
-                setattr(ps, k, v)
-        return ps
-    except Exception:
-        return PositionState()
+        if not isinstance(raw, dict) or set(raw) != {f.name for f in fields(PositionState)}:
+            raise ValueError("unexpected fields")
+        state = PositionState(**raw)
+        state.validate()
+        return state
+    except (OSError, ValueError, TypeError) as exc:
+        raise RuntimeError(f"invalid state file {path} ({exc}); check the exchange before resetting it") from exc
 
 
-def save_state(state: PositionState, path: str = DEFAULT_STATE_PATH) -> None:
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    obj: Dict[str, Any] = asdict(state)
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(obj, f, ensure_ascii=False, indent=2)
-
-
-def clear_state(path: str = DEFAULT_STATE_PATH) -> None:
-    save_state(PositionState(), path=path)
-
-
-def now_utc_ts() -> float:
-    return float(time.time())
+def save_state(state: PositionState, path: str) -> None:
+    """Atomic write: a crash leaves either the old file or the new one."""
+    state.validate()
+    parent = os.path.dirname(path) or "."
+    os.makedirs(parent, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".state.", suffix=".tmp", dir=parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(asdict(state), f, indent=2, allow_nan=False)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)

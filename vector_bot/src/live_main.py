@@ -5,7 +5,6 @@ from src.trade.permission_layer import permission_layer
 from src.trade.execution_engine import build_plan
 
 from src.broker.paper_broker import PaperBroker
-from src.broker.hl_broker import HyperliquidBroker
 
 from src.market_data import get_ohlc, resolve_coin_for_hyperliquid
 from src.trade.indicators import atr_wilder
@@ -216,21 +215,8 @@ def run_once():
         PaperBroker().execute(plan, cfg)
         return
 
-    # Live mode: enforce HL minimum notional ($10) + cap by MAX_NOTIONAL_USD
-    min_notional = getattr(cfg, "MIN_NOTIONAL_USD", 10.0)
-    notional = max(float(plan.notional_usd), float(min_notional))
-    notional = min(notional, float(cfg.MAX_NOTIONAL_USD))
-
-    side = "BUY" if plan.direction == "LONG" else "SELL"
-
-    broker = HyperliquidBroker()
-    out = broker.execute_test_trade(
-        cfg=cfg,
-        side=side,
-        notional_usd=notional,
-        flatten=False  # real bot should manage exits separately (SL/TP manager)
-    )
-    print("LIVE_EXEC_RESULT:", out)
+    # A one-shot entry would leave a position with no stop and no manager.
+    raise SystemExit("STOP | live entries go through src.live_runner only")
 
 
 if __name__ == "__main__":
