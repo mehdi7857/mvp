@@ -30,7 +30,8 @@ class PositionState:
     entry_cloid: Optional[str] = None
     stop_cloid: Optional[str] = None
     exit_cloid: Optional[str] = None
-    order_deadline_ms: int = 0      # entry/exit order cannot execute after this
+    entry_deadline_ms: int = 0
+    exit_deadline_ms: int = 0
     stop_deadline_ms: int = 0
     last_bar: Optional[int] = None  # last 15m candle already acted on
 
@@ -47,7 +48,7 @@ class PositionState:
                 raise ValueError(f"{name} must be > {minimum_exclusive}")
 
         for name in ("size", "requested", "exited", "excess", "entry_px", "sl_px", "tp_px", "opened_ms",
-                     "order_deadline_ms", "stop_deadline_ms"):
+                     "entry_deadline_ms", "exit_deadline_ms", "stop_deadline_ms"):
             number(name)
         if self.last_bar is not None:
             number("last_bar", 0)
@@ -81,6 +82,16 @@ def load_state(path: str) -> PositionState:
     try:
         with open(path, "r", encoding="utf-8") as f:
             raw = json.load(f)
+        if isinstance(raw, dict) and "order_deadline_ms" in raw:
+            if "entry_deadline_ms" in raw or "exit_deadline_ms" in raw:
+                raise ValueError("ambiguous deadlines")
+            old = raw.pop("order_deadline_ms")
+            exiting = raw.get("phase") == EXIT_PENDING
+            raw["entry_deadline_ms"] = 0 if exiting else old
+            raw["exit_deadline_ms"] = old if exiting else 0
+            if exiting:
+                # The original entry deadline is unrecoverable after a legacy exit.
+                raw["entry_final"] = True
         if not isinstance(raw, dict) or set(raw) != {f.name for f in fields(PositionState)}:
             raise ValueError("unexpected fields")
         state = PositionState(**raw)

@@ -172,11 +172,16 @@ def run_paper(cfg):
 
 def open_trader(cfg):
     """(trader, lock) for the current network. The lock must be held until the process ends."""
+    from src.network import require_network
+    from src.trade.risk import valid_limit
+    require_network()
+    if not IS_TESTNET:
+        raise SystemExit("STOP | live trading disabled")
+    if not valid_limit(cfg.DAILY_LOSS_LIMIT):
+        raise SystemExit("STOP | explicit daily loss limit required")
     broker = HyperliquidBroker()
     coin = resolve_coin_for_hyperliquid(cfg.symbol)
     lock = acquire(broker.address, f"testnet-{coin}" if IS_TESTNET else coin)
-    if not IS_TESTNET:
-        _refuse_old_state(LOGS / "state.json")
     root = LOGS / ("testnet" if IS_TESTNET else "live")
     return LiveTrader(broker, coin, str(root / broker.address.lower() / coin / "state.json"), cfg), lock
 
@@ -213,7 +218,9 @@ def main():
         run_paper(cfg)
     else:
         try:
-            run_live(cfg)
+            from dataclasses import replace
+            from src.trade.risk import configured_limit
+            run_live(replace(cfg, DAILY_LOSS_LIMIT=configured_limit(IS_TESTNET)))
         except SystemExit as exc:
             alert(str(exc))
             raise

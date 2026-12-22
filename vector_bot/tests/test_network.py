@@ -23,9 +23,11 @@ def run(code, **env):
 
 
 class NetworkTest(unittest.TestCase):
-    def test_default_is_mainnet_and_unknown_is_refused(self):
+    def test_default_is_disabled_and_unknown_is_refused(self):
         code = "from src.network import API_URL; print(API_URL)"
-        self.assertEqual(run("RAW" + code).stdout.strip(), "https://api.hyperliquid.xyz")
+        self.assertTrue(run("RAW" + code).stdout.startswith("disabled://"))
+        self.assertEqual(run("RAW" + code, VECTOR_NETWORK="mainnet").stdout.strip(), "https://api.hyperliquid.xyz")
+        self.assertNotEqual(run("k.get_hl_private_key()", HL_PRIVATE_KEY=MAIN_KEY).returncode, 0)
         self.assertNotEqual(run("RAW" + code, VECTOR_NETWORK="tesnet").returncode, 0)
 
     def test_every_client_uses_the_testnet_address(self):
@@ -58,7 +60,7 @@ class NetworkTest(unittest.TestCase):
         self.assertEqual(out.returncode, 0, out.stderr)
 
     def test_mainnet_ignores_testnet_credentials(self):
-        out = run("k.get_hl_private_key()", HL_TESTNET_PRIVATE_KEY=TEST_KEY)
+        out = run("k.get_hl_private_key()", VECTOR_NETWORK="mainnet", HL_TESTNET_PRIVATE_KEY=TEST_KEY)
         self.assertIn("Missing HL_PRIVATE_KEY", out.stderr)
 
     def test_paper_runner_refuses_testnet(self):
@@ -67,6 +69,26 @@ class NetworkTest(unittest.TestCase):
     def test_mainnet_flags_are_off(self):
         out = run("RAWfrom src.trade.config_live import LiveConfig as C\nprint(C().SAFE_MODE, C().ENABLE_LIVE)")
         self.assertEqual(out.stdout.split(), ["True", "False"])
+
+    def test_mainnet_broker_disabled_before_key_lookup(self):
+        r = run("RAWfrom src.broker.hl_broker import HyperliquidBroker; HyperliquidBroker()",
+                VECTOR_NETWORK="mainnet")
+        self.assertIn("authenticated mainnet broker disabled", r.stderr)
+
+    def test_testnet_missing_budget_blocks_before_broker(self):
+        r = run("RAWimport run_testnet as t; import sys; sys.argv=['test','run']; t.main()")
+        self.assertIn("VECTOR_TESTNET_DAILY_LOSS_LIMIT", r.stderr)
+
+    def test_daily_budget_cannot_cross_networks(self):
+        code = 'RAWfrom src.trade.risk import configured_limit; print(configured_limit(True))'
+        self.assertNotEqual(run(code, VECTOR_MAINNET_DAILY_LOSS_LIMIT="0.01").returncode, 0)
+        self.assertEqual(run(code, VECTOR_TESTNET_DAILY_LOSS_LIMIT="0.01").stdout.strip(), "0.01")
+
+    def test_explicit_reuse_is_rejected(self):
+        env = dict(VECTOR_NETWORK="testnet", HL_PRIVATE_KEY=MAIN_KEY, HL_TESTNET_PRIVATE_KEY=MAIN_KEY,
+                   HL_ADDRESS=ADDRESS, HL_TESTNET_ADDRESS=ADDRESS)
+        for code in ["k.get_hl_private_key()", "k.get_hl_address()"]:
+            self.assertIn("Do not reuse", run(code, **env).stderr)
 
     def test_smoke_flow_and_resume(self):
         code = '''RAWimport sys, json; sys.path.insert(0, "tests")

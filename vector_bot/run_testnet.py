@@ -14,7 +14,7 @@ os.environ["VECTOR_NETWORK"] = "testnet"  # before any src import
 from src import live_runner, network  # noqa: E402
 from src.trade.config_live import LiveConfig  # noqa: E402
 from src.trade.plan_types import TradePlan  # noqa: E402
-from src.trade.risk import day_start  # noqa: E402
+from src.trade.risk import day_start, configured_limit  # noqa: E402
 from src.trade.state_store import OPEN  # noqa: E402
 
 if not network.IS_TESTNET:
@@ -74,7 +74,7 @@ def main():
     parser.add_argument("--notional", type=float, default=20.0, help="smoke size in testnet USD")
     parser.add_argument("--hold", type=int, default=20, help="seconds to keep the smoke trade open")
     args = parser.parse_args()
-    cfg = replace(LiveConfig(), SAFE_MODE=False, ENABLE_LIVE=True)  # this process only
+    cfg = replace(LiveConfig(), DAILY_LOSS_LIMIT=configured_limit(True), RISK_PCT=0.0025)
     if not cfg.MIN_NOTIONAL_USD <= args.notional <= cfg.MAX_NOTIONAL_USD:
         raise SystemExit(f"STOP | --notional must be {cfg.MIN_NOTIONAL_USD}-{cfg.MAX_NOTIONAL_USD}")
     print(f"TESTNET | {network.API_URL} mode={args.mode}")

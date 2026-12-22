@@ -119,14 +119,14 @@ class LiveTrader:
         pending = PositionState(
             phase=ENTRY_PENDING, account=self.broker.address, symbol=self.coin, side=plan.direction,
             size=size, requested=size, entry_px=mid, sl_px=float(plan.sl), tp_px=float(plan.tp), opened_ms=now,
-            entry_cloid=new_cloid(), order_deadline_ms=now + ORDER_TTL_MS, last_bar=bar)
+            entry_cloid=new_cloid(), entry_deadline_ms=now + ORDER_TTL_MS, last_bar=bar)
         save_state(pending, self.path)  # must succeed, or nothing is sent
         self.state = pending
         self.entry_known = False
         self._reset_counters()
         accepted = self.broker.send_ioc(self.coin, plan.direction == "LONG", size, mid,
                                         self.cfg.ENTRY_SLIPPAGE, False, pending.entry_cloid,
-                                        pending.order_deadline_ms)
+                                        pending.entry_deadline_ms)
         if not accepted:
             print("ENTRY_REJECTED", flush=True)
             self.state = PositionState(last_bar=bar)
@@ -144,9 +144,8 @@ class LiveTrader:
         if self.state.phase == EXIT_PENDING:
             self._manage_exit()
 
-    def _outcome(self, cloid):
+    def _outcome(self, cloid, deadline):
         """(filled size or None if unknown, whether the exchange positively refused it)."""
-        deadline = self.state.order_deadline_ms
         return self.broker.outcome(self.coin, cloid, deadline - ORDER_TTL_MS,
                                    self._now() > deadline + SETTLE_MS)
 
@@ -155,7 +154,7 @@ class LiveTrader:
         s = self.state
         filled, refused, size = None, False, None
         try:
-            filled, refused = self._outcome(s.entry_cloid)
+            filled, refused = self._outcome(s.entry_cloid, s.entry_deadline_ms)
         except Exception as exc:
             alert(f"entry status unavailable: {type(exc).__name__}")
         try:
@@ -180,7 +179,7 @@ class LiveTrader:
             print("ENTRY_NOT_FILLED", flush=True)
             self.state = PositionState(last_bar=s.last_bar)
             self._save()
-        elif self._now() > s.order_deadline_ms + SETTLE_MS:
+        elif self._now() > s.entry_deadline_ms + SETTLE_MS:
             alert("entry outcome still unknown; no new entries")
 
     def _opened(self, filled, position):
@@ -200,11 +199,16 @@ class LiveTrader:
         s = self.state
         if s.entry_final:
             return False
+        if self._now() > s.entry_deadline_ms + SETTLE_MS:
+            # Freeze before inspecting a possibly foreign increase, even after downtime.
+            s.entry_final = True
+            s.excess = max(s.excess, size - s.size)
+            self._save()
+            return False
         before = s.size
         s.size = max(s.size, min(size, s.requested - s.exited))
         s.excess = max(0.0, size - s.size)
-        s.entry_final = (s.size + s.exited >= s.requested - EPS
-                         or self._now() > s.order_deadline_ms + SETTLE_MS)
+        s.entry_final = s.size + s.exited >= s.requested - EPS
         if s.size > before + EPS:
             alert(f"entry filled further: our size is now {s.size}")
         if s.size > before + EPS or s.entry_final:
@@ -250,14 +254,19 @@ class LiveTrader:
         smaller = size < s.size - EPS and settled
         if smaller or abs(excess - s.excess) > EPS:
             s.excess = excess
-            s.size = size if smaller else s.size
+            if smaller:
+                s.size = size
+                s.entry_final = True
+                self.stop_verified = False
             self._save()
+            if smaller:
+                self._protect()  # replace now, cancel the old stop only after verification
 
     def _learn_entry(self):
         s = self.state
         if self.entry_known or self._now() - s.opened_ms > 60_000:
             return
-        px = self.broker.average_price(self.coin, s.entry_cloid, s.order_deadline_ms - ORDER_TTL_MS)
+        px = self.broker.average_price(self.coin, s.entry_cloid, s.entry_deadline_ms - ORDER_TTL_MS)
         if px:
             s.entry_px, self.entry_known = px, True
             self._save()
@@ -268,7 +277,7 @@ class LiveTrader:
         return (order["reduceOnly"] is True and order["isTrigger"] is True
                 and order["side"] == ("A" if s.side == "LONG" else "B")
                 and float(order["triggerPx"]) == self.broker.tick(self.coin, s.side == "SHORT", s.sl_px)
-                and float(order["sz"]) >= s.size - EPS)
+                and abs(float(order["sz"]) - s.size) <= EPS)
 
     def _stop_verified(self):
         self.stop_failures, self.stop_ok_ms, self.stop_verified = 0, self._now(), True
@@ -321,7 +330,7 @@ class LiveTrader:
         s = self.state
         if s.exit_cloid:
             try:
-                filled, _ = self._outcome(s.exit_cloid)
+                filled, _ = self._outcome(s.exit_cloid, s.exit_deadline_ms)
             except Exception as exc:
                 filled = None
                 alert(f"exit status unavailable: {type(exc).__name__}")
@@ -334,6 +343,11 @@ class LiveTrader:
         size = self.broker.position(self.coin)  # always ask before believing we are out
         self._check_side(size)
         self._claim(abs(size))
+        # Additional exposure after the entry window cannot be attributed to us.
+        # Keep the excess while our exit settles, including across restart.
+        if s.entry_final and s.size > EPS and abs(size) > s.size + s.excess + EPS:
+            s.excess = abs(size) - s.size
+            self._save()
         left = max(0.0, abs(size) - s.excess)
         if left <= EPS:
             self.zero_reads += 1
@@ -342,16 +356,24 @@ class LiveTrader:
                 self._finish(abs(size))
             return
         self.zero_reads = 0
+        # A partial exit also changes the size protected by the resting stop.
+        # Protection errors must not block a reduce-only exit retry.
+        if s.size > EPS and s.stop_cloid and s.size + EPS < s.requested:
+            try:
+                self._protect()
+                self._drop_extra_stops()
+            except Exception as exc:
+                alert(f"exit stop verification failed: {type(exc).__name__}")
         if s.exit_cloid:
             # The order cannot execute after its deadline, so the position itself is the answer.
             # With foreign size on the account wait longer: a stale read could close some of it.
-            if self._now() <= s.order_deadline_ms + (SETTLE_MS if s.excess else EXIT_RETRY_MS):
+            if self._now() <= s.exit_deadline_ms + (SETTLE_MS if s.excess else EXIT_RETRY_MS):
                 return
             alert(f"exit outcome unknown and {left} still open; sending a new exit")
             closed = max(0.0, s.size - left)
             s.exited, s.size, s.exit_cloid = s.exited + closed, s.size - closed, None
         if s.size == 0:
-            if self._now() <= s.order_deadline_ms + SETTLE_MS:
+            if self._now() <= s.exit_deadline_ms + SETTLE_MS:
                 return  # probably a lagging position query; the stop stays in place
             alert(f"exit filled but {left} is still open on the exchange; closing it")
             s.size = left
@@ -360,10 +382,10 @@ class LiveTrader:
     def _send_exit(self, size):
         s = self.state
         mid = self.broker.mid(self.coin)
-        s.exit_cloid, s.order_deadline_ms = new_cloid(), self._now() + ORDER_TTL_MS
+        s.exit_cloid, s.exit_deadline_ms = new_cloid(), self._now() + ORDER_TTL_MS
         self._save()
         if not self.broker.send_ioc(self.coin, s.side == "SHORT", size, mid, self.cfg.EXIT_SLIPPAGE,
-                                    True, s.exit_cloid, s.order_deadline_ms):
+                                    True, s.exit_cloid, s.exit_deadline_ms):
             alert("exit order rejected; retrying")
             s.exit_cloid = None
             self._save()

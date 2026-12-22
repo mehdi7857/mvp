@@ -5,12 +5,15 @@ Testnet has its own credentials, state folder (`logs/testnet/`) and lock.
 
 ## Setup (on the server)
 1. Use a wallet made only for testing and fund it with testnet USDC.
-2. Add to `vector_bot/.env` (ignored by git). Never paste the key in a chat, issue or commit.
-   ```
-   HL_TESTNET_ADDRESS=0x...       # the account that holds the funds
-   HL_TESTNET_PRIVATE_KEY=...     # that account's key, or its API wallet's key
-   ```
-   There is no fallback to `HL_ADDRESS` or `HL_PRIVATE_KEY`.
+2. Use a separate process environment, with no production credentials. Set
+   `HL_TESTNET_ADDRESS`, `HL_TESTNET_PRIVATE_KEY` and an explicit
+   `VECTOR_TESTNET_DAILY_LOSS_LIMIT` fraction, e.g. `0.01` for one percent.
+   Do not share a signing key or funded address with mainnet. No .env file is
+   consulted by the testnet credential getters. Do not paste secrets into commands or logs.
+   The limit is mandatory even for check. The authenticated mainnet broker and legacy
+   direct trade helper are disabled in this draft. An unset network has no usable URL.
+   For an explicitly chosen public mainnet paper feed use `VECTOR_NETWORK=mainnet`.
+   The separate `VECTOR_MAINNET_DAILY_LOSS_LIMIT` cannot enable trading.
 3. In the bot's venv: `python -m unittest discover -s tests` (includes the Windows lock test when run on Windows).
 
 ## Run, from `vector_bot/`
@@ -24,9 +27,8 @@ Testnet has its own credentials, state folder (`logs/testnet/`) and lock.
 | 6 | during a `--hold 120`, disconnect the network for a minute | the stop stays on the exchange; the bot recovers |
 | 7 | `python -m run_testnet run` | the real strategy loop for several days |
 
-Every entry, `smoke` included, must fit the daily loss limit: 1% of the account's equity at 00:00 UTC
-(`DAILY_LOSS_LIMIT`). The trade's estimated loss at its stop, with fees, counts before it is opened.
-`smoke` therefore needs about 70 USD of testnet equity. The limit counts closed profit and fees of the
+The daily loss limit uses the configured fraction of reconstructed starting equity
+at 00:00 UTC. Every entry including smoke must fit it. The limit counts closed profit and fees of the
 whole account. It does not count funding, does not close an open trade, and a price gap can exceed it.
 
 Keep the log of each step for review. Testnet prices and liquidity differ from mainnet, so step 7 tests

@@ -131,7 +131,7 @@ class LiveTraderTest(unittest.TestCase):
         b.ex = b.info = self.x
         b.address = "0xabc"
         b._meta_ctx_for_coin = lambda c: (2, {})
-        return LiveTrader(b, coin, self.path, LiveConfig(ENTRY_SLIPPAGE=0.0), clock=lambda: self.x.now)
+        return LiveTrader(b, coin, self.path, LiveConfig(ENTRY_SLIPPAGE=0.0, DAILY_LOSS_LIMIT=0.01), clock=lambda: self.x.now)
 
     def steps(self, t, n=1):
         for _ in range(n):
@@ -151,6 +151,73 @@ class LiveTraderTest(unittest.TestCase):
     def entries(self): return [o for o in self.x.sent if not o["reduce_only"]]
 
     def stops(self): return [o for o in self.x.sent if o["stop"]]
+
+    def test_shrink_replaces_oversize_only_after_verification(self):
+        t = self.opened()
+        old, = self.stops()
+        self.x.now += 35
+        self.x.szi = 0.3
+        t.step()
+        self.assertAlmostEqual(t.state.size, 0.3)
+        self.assertFalse(t.stop_verified)
+        self.assertEqual(old["status"], "open")
+        self.assertEqual([o["sz"] for o in self.stops()], [1, 0.3])
+        t.step()
+        self.assertTrue(t.stop_verified)
+        self.assertNotEqual(old["status"], "open")
+        self.x.szi = 1.0
+        t.step()
+        self.assertAlmostEqual(t.state.excess, 0.7)
+        self.assertAlmostEqual(self.stops()[-1]["sz"], 0.3)
+
+    def test_exit_retries_do_not_extend_partial_entry_after_restart(self):
+        self.x.behaviour = [0.3]
+        t = self.opened()
+        deadline = t.state.entry_deadline_ms
+        self.x.px = 94
+        self.x.behaviour = ["lost"] * 10
+        self.steps(t, 52)
+        self.assertGreater(t.state.exit_deadline_ms, deadline)
+        self.assertEqual(t.state.entry_deadline_ms, deadline)
+        self.assertTrue(t.state.entry_final)
+        self.x.szi = 1
+        t = self.trader()
+        t.step()
+        self.assertAlmostEqual(t.state.size, 0.3)
+        self.assertAlmostEqual(t.state.excess, 0.7)
+        self.assertTrue(all(o["sz"] <= 0.3 for o in self.x.sent if o["reduce_only"]))
+
+    def test_expired_entry_cannot_grow_on_first_poll_after_downtime(self):
+        self.x.behaviour = [0.3]
+        self.opened()
+        self.x.now += 52
+        self.x.szi = 1.0
+        t = self.trader()
+        t.step()
+        self.assertTrue(t.state.entry_final)
+        self.assertAlmostEqual(t.state.size, 0.3)
+        self.assertAlmostEqual(t.state.excess, 0.7)
+
+    def test_legacy_exit_migration_freezes_claim(self):
+        t = self.opened()
+        self.x.behaviour = ["lost"]
+        self.x.px = 94
+        self.steps(t)
+        path = Path(self.path)
+        raw = json.loads(path.read_text())
+        raw.pop("entry_deadline_ms")
+        raw["order_deadline_ms"] = raw.pop("exit_deadline_ms")
+        raw["entry_final"] = False
+        path.write_text(json.dumps(raw))
+        loaded = load_state(self.path)
+        self.assertTrue(loaded.entry_final)
+        self.assertEqual(loaded.exit_deadline_ms, raw["order_deadline_ms"])
+
+    def test_live_requires_explicit_daily_budget(self):
+        self.assertIsNone(LiveConfig().DAILY_LOSS_LIMIT)
+        for limit in [None, 0, -1, 1, True, float('nan'), float('inf')]:
+            self.assertIsNotNone(entry_refusal(1000, 0, 1, limit))
+        self.assertIsNotNone(entry_refusal(1000, float('nan'), 1, .01))
 
     def test_full_cycle_with_resting_stop(self):
         t = self.opened()
@@ -217,6 +284,19 @@ class LiveTraderTest(unittest.TestCase):
         self.x.down = set()
         self.steps(t)
         self.assertEqual((t.state.phase, len(self.stops())), (OPEN, 1))
+
+    def test_partial_exit_resizes_stop_while_retry_is_pending(self):
+        t = self.opened()
+        old, = self.stops()
+        self.x.px, self.x.behaviour = 94, [0.4, "lost"]
+        self.steps(t)
+        t.step()
+        self.assertAlmostEqual(t.state.size, 0.6)
+        self.assertAlmostEqual(self.stops()[-1]["sz"], 0.6)
+        self.assertEqual(old["status"], "open")
+        t.step()
+        self.assertTrue(t.stop_verified)
+        self.assertNotEqual(old["status"], "open")
 
     def test_partial_exit_finishes_after_restart_without_candles(self):
         t = self.opened()

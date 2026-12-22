@@ -26,12 +26,15 @@ def _round_size(sz: float, decimals: int) -> float:
 
 class HyperliquidBroker:
     def __init__(self):
+        if NETWORK != "testnet":
+            raise SystemExit("STOP | authenticated mainnet broker disabled in this draft")
+        address = get_hl_address()
         pk, src = get_hl_private_key()
         print(f"HL_BROKER network={NETWORK} key_source={src}")
         self.wallet = Account.from_key(pk)
-        self.info = Info(API_URL)
+        self.info = Info(API_URL, skip_ws=True)
         self.info.timeout = 10
-        self.address = self._trading_account(get_hl_address())
+        self.address = self._trading_account(address)
         self.ex = Exchange(self.wallet, base_url=API_URL,
                            account_address=self.address, timeout=10)
 
@@ -56,66 +59,7 @@ class HyperliquidBroker:
         notional_usd: float = 5.0,
         flatten: bool = True,
     ) -> Dict[str, Any]:
-        """
-        Places a tiny IOC order, and (optionally) immediately flattens with reduce-only IOC.
-        """
-        coin = resolve_coin_for_hyperliquid(cfg.symbol)
-        sz_dec, ctx = self._meta_ctx_for_coin(coin)
-
-        mid = float(ctx.get("midPx") or ctx.get("markPx"))
-        if mid <= 0:
-            raise RuntimeError("Bad midPx/markPx from ctx")
-
-        min_notional = 10.0
-        target_notional = max(float(notional_usd), min_notional)
-        sz = target_notional / mid
-        # round up to ensure notional >= minimum after rounding
-        p = 10 ** sz_dec
-        sz = math.ceil(sz * p) / p
-        if sz <= 0:
-            raise RuntimeError("Computed size <= 0")
-
-        is_buy = (side.upper() == "BUY")
-        # marketable limit for IOC (rounded to exchange wire format)
-        if hasattr(self.ex, "_slippage_price"):
-            px_open = self.ex._slippage_price(coin, is_buy, slippage=0.01, px=mid)  # type: ignore[attr-defined]
-        else:
-            px_open = mid * (1.001 if is_buy else 0.999)
-
-        resp_open = self.ex.order(
-            coin,
-            is_buy,
-            sz,
-            px_open,
-            {"limit": {"tif": "Ioc"}},
-            reduce_only=False,
-        )
-
-        resp_close: Optional[Any] = None
-        if flatten:
-            if hasattr(self.ex, "_slippage_price"):
-                px_close = self.ex._slippage_price(coin, (not is_buy), slippage=0.01, px=mid)  # type: ignore[attr-defined]
-            else:
-                px_close = mid * (0.999 if is_buy else 1.001)
-            resp_close = self.ex.order(
-                coin,
-                (not is_buy),
-                sz,
-                px_close,
-                {"limit": {"tif": "Ioc"}},
-                reduce_only=True,
-            )
-
-        return {
-            "symbol": cfg.symbol,
-            "coin": coin,
-            "side": side.upper(),
-            "notional_usd": float(notional_usd),
-            "mid_price": mid,
-            "size": sz,
-            "open": resp_open,
-            "close": resp_close,
-        }
+        raise RuntimeError("Legacy unprotected trade disabled; use run_testnet smoke")
 
     def _trading_account(self, configured: str) -> str:
         """The account this key really trades for. It must be the one we query."""

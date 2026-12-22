@@ -1,4 +1,5 @@
 ﻿from dataclasses import dataclass
+from typing import Optional
 
 @dataclass(frozen=True)
 class LiveConfig:
@@ -15,7 +16,7 @@ class LiveConfig:
     RISK_PCT: float = 0.01
     MAX_NOTIONAL_USD: float = 100.0
     MAX_POSITIONS: int = 1
-    DAILY_LOSS_LIMIT: float = 0.01   # share of the equity at 00:00 UTC; see risk.py
+    DAILY_LOSS_LIMIT: Optional[float] = None  # explicit fraction required for execution
     TAKER_FEE: float = 0.00045
 
     # locked rules (official framework)
