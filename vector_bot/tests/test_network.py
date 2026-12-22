@@ -59,6 +59,13 @@ class NetworkTest(unittest.TestCase):
         out = run(code, VECTOR_NETWORK="testnet", HL_PRIVATE_KEY=MAIN_KEY, HL_TESTNET_PRIVATE_KEY=TEST_KEY)
         self.assertEqual(out.returncode, 0, out.stderr)
 
+    def test_testnet_key_from_systemd_credential(self):
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "HL_TESTNET_PRIVATE_KEY").write_text(TEST_KEY + "\n")
+            out = run(f"assert k.get_hl_private_key()[0] == '0x{TEST_KEY}'", VECTOR_NETWORK="testnet",
+                      CREDENTIALS_DIRECTORY=folder)
+            self.assertEqual(out.returncode, 0, out.stderr)
+
     def test_mainnet_ignores_testnet_credentials(self):
         out = run("k.get_hl_private_key()", VECTOR_NETWORK="mainnet", HL_TESTNET_PRIVATE_KEY=TEST_KEY)
         self.assertIn("Missing HL_PRIVATE_KEY", out.stderr)

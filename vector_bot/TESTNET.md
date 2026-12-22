@@ -34,6 +34,12 @@ Testnet has its own credentials, state folder (`logs/testnet/`) and lock.
 | 6 | during a `--hold 120`, disconnect the network for a minute | the stop stays on the exchange; the bot recovers |
 | 7 | `python -m run_testnet run` | the real strategy loop for several days |
 
+## Keep it running on Ubuntu, also after a crash or reboot
+`sudo bash testnet_service.sh install 0xACCOUNT_ADDRESS`, then `status`, `log`, `stop`, `start` or `remove`.
+The service starts with the server, restarts after a crash or a 5-minute freeze, and picks up an open trade.
+The key is encrypted for this machine with `systemd-creds` (older systemd: a file only root can read). Use only
+a testnet API wallet key. Run the same `install` command again to update; trades, logs and the key are kept.
+
 The daily loss limit uses the configured fraction of reconstructed starting equity
 at 00:00 UTC. Every entry including smoke must fit it. The limit counts closed profit and fees of the
 whole account. It does not count funding, does not close an open trade, and a price gap can exceed it.

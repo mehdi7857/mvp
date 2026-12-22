@@ -198,6 +198,9 @@ def bootstrap_hl_env(repo_root: Optional[Path] = None) -> Dict[str, str]:
 def _testnet_value(name: str) -> str:
     """Testnet credentials have their own names and never fall back to the mainnet ones."""
     value = os.environ.get(name, "")
+    folder = os.environ.get("CREDENTIALS_DIRECTORY")  # set by systemd; memory only, readable by the service
+    if not value and folder and (Path(folder) / name).is_file():
+        value = _read_text(Path(folder) / name).strip()
     if not value:
         raise RuntimeError(f"Missing {name} (use a testnet-only process environment)")
     return value

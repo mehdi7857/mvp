@@ -11,6 +11,7 @@ from src.market_data import SIGNAL_MAX_AGE_MS, closed_15m, get_ohlc, resolve_coi
 from src.trade.live_trader import BAR_MS, LiveTrader
 from src.trade.alerts import alert
 from src.trade.runner_lock import acquire
+from src.trade.watchdog import heartbeat
 
 from src.broker.paper_broker import PaperBroker
 from src.broker.hl_broker import HyperliquidBroker
@@ -186,10 +187,13 @@ def open_trader(cfg):
     return LiveTrader(broker, coin, str(root / broker.address.lower() / coin / "state.json"), cfg), lock
 
 
-def run_live(cfg):
+def run_live(cfg, on_start=None):
     trader, lock = open_trader(cfg)
     try:
+        if on_start:
+            on_start(trader)
         while True:
+            heartbeat()  # a frozen loop is restarted by systemd
             try:
                 if trader.busy:
                     trader.step()  # needs no candles

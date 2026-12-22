@@ -88,7 +88,7 @@ def main():
         raise SystemExit(f"STOP | --notional must be {cfg.MIN_NOTIONAL_USD}-{cfg.MAX_NOTIONAL_USD}")
     print(f"TESTNET | {network.API_URL} mode={args.mode}")
     if args.mode == "run":
-        return live_runner.run_live(cfg)
+        return live_runner.run_live(cfg, on_start=lambda trader: (show(trader), print("RUNNING | testnet strategy loop")))
     trader, lock = live_runner.open_trader(cfg)
     try:
         show(trader)
