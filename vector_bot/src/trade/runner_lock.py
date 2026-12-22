@@ -1,4 +1,6 @@
 """One live runner per account and coin on this machine. The OS frees the lock on exit or crash."""
+from __future__ import annotations
+
 import os
 from pathlib import Path
 

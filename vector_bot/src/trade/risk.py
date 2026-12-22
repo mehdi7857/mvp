@@ -1,4 +1,6 @@
 """Daily loss limit for real accounts. The day starts at 00:00 UTC."""
+from __future__ import annotations
+
 import math
 import os
 
