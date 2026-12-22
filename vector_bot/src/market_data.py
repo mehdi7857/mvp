@@ -8,10 +8,12 @@ from typing import Any, Dict, List, Optional, Set
 
 import requests
 
-HYPERLIQUID_INFO_URL = "https://api.hyperliquid.xyz/info"
+from src.network import API_URL, IS_TESTNET
+
+HYPERLIQUID_INFO_URL = API_URL + "/info"
 
 # Cache Hyperliquid meta (coin universe) locally to avoid repeated calls
-META_CACHE_PATH_DEFAULT = os.path.join("logs", "hl_meta.json")
+META_CACHE_PATH_DEFAULT = os.path.join("logs", "hl_meta_testnet.json" if IS_TESTNET else "hl_meta.json")
 META_TTL_SECONDS_DEFAULT = 6 * 60 * 60  # 6 hours
 
 # Interval -> milliseconds (must match Hyperliquid interval strings)
@@ -30,6 +32,18 @@ _INTERVAL_MS: Dict[str, int] = {
     "3d": 259_200_000,
     "1w": 604_800_000,
 }
+
+
+BAR_15M_MS = _INTERVAL_MS["15m"]
+SIGNAL_MAX_AGE_MS = 120_000  # after this the closed candle is too old to trade on
+
+
+def closed_15m(candles: List[Dict[str, Any]], bar: int) -> List[Dict[str, Any]]:
+    """Candles that closed before the candle opened at `bar`. Raises while the last one is missing."""
+    done = [c for c in candles if c["t"] < bar]
+    if not done or done[-1]["t"] != bar - BAR_15M_MS:
+        raise RuntimeError("last closed 15m candle is not available yet")
+    return done
 
 
 def _safe_float(x: Any) -> Optional[float]:

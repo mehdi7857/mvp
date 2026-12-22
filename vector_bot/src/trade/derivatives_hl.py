@@ -3,7 +3,9 @@
 from typing import Any, Dict, Optional
 import requests
 
-HYPERLIQUID_INFO_URL = "https://api.hyperliquid.xyz/info"
+from src.network import API_URL
+
+HYPERLIQUID_INFO_URL = API_URL + "/info"
 
 def _post(payload: Dict[str, Any], timeout_s: int = 12) -> Any:
     r = requests.post(HYPERLIQUID_INFO_URL, json=payload, timeout=timeout_s)

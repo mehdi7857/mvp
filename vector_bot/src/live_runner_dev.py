@@ -6,10 +6,12 @@ import os
 import time
 
 from src.trade.config_live import LiveConfig
-from src.market_data import get_ohlc, resolve_coin_for_hyperliquid
+from src.market_data import SIGNAL_MAX_AGE_MS, closed_15m, get_ohlc, resolve_coin_for_hyperliquid
 from src.trade.journal import append_event
 from src.broker.simulator import PaperLedger
 import math
+
+from src.network import IS_TESTNET
 
 from src.trade.aux_derivatives import enrich
 from src.trade.derivatives_hl import fetch_meta_and_ctx, extract_derivatives_for_coin
@@ -21,11 +23,15 @@ from src.trade.regime import compute_atr_ratio_regime
 from src.trade.bias_adapter import get_htf_bias
 from src.trade.triggers import rejection_candle, breakout_trigger, touched_level, range_high_low
 
+if IS_TESTNET:
+    raise SystemExit("STOP | paper results use mainnet prices; unset VECTOR_NETWORK")
+
 STATE_PATH = os.path.join("logs", "state_dev.json")
 
 
-def _compute_plan(cfg: LiveConfig):
-    candles_15m = get_ohlc(cfg.symbol, "15m", limit=320, validate_coin=True)
+def _compute_plan(cfg: LiveConfig, bar: int):
+    """Plan from the candle that closed when `bar` opened."""
+    candles_15m = closed_15m(get_ohlc(cfg.symbol, "15m", limit=321, validate_coin=True), bar)
     last_candle_15m = candles_15m[-1]
     last_close_15m = float(last_candle_15m["c"])
     atr_15m = atr_wilder(candles_15m, length=14)
@@ -162,9 +168,13 @@ def main():
                   f"close={last_close} {summary}", flush=True)
 
         if valid and ts != last_ts and not paper.position:
-            append_event({"event": "CANDLE", "symbol": cfg.symbol, "candle_ts": ts})
+            if int(time.time() * 1000) - ts > SIGNAL_MAX_AGE_MS:
+                last_ts = ts
+                print("SIGNAL_SKIPPED | candle closed too long ago; waiting for the next one", flush=True)
+                continue
+            append_event({"event": "CANDLE", "symbol": cfg.symbol, "candle_ts": ts, "signal": "closed_15m"})
             try:
-                plan, _, _ = _compute_plan(cfg)
+                plan, _, _ = _compute_plan(cfg, ts)
             except (RuntimeError, ValueError, OSError, IndexError, KeyError) as exc:
                 print(f"PLAN_RETRY error={type(exc).__name__}", flush=True)
                 time.sleep(10)

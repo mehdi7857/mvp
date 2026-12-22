@@ -14,6 +14,8 @@ except Exception:  # pragma: no cover
     dotenv_values = None  # type: ignore[assignment]
 
 
+from src.network import IS_TESTNET, require_network
+
 _ADDR_RE = re.compile(r"^0x[0-9a-f]{40}$", re.IGNORECASE)
 _PK_RE = re.compile(r"^(0x)?[0-9a-f]{64}$", re.IGNORECASE)
 
@@ -122,6 +124,8 @@ def bootstrap_hl_env(repo_root: Optional[Path] = None) -> Dict[str, str]:
     - sets HL_ADDRESS / HL_PRIVATE_KEY if missing
     Returns a dict like {"HL_ADDRESS": "source", "HL_PRIVATE_KEY": "source"}.
     """
+    if require_network() != "mainnet":
+        raise RuntimeError("mainnet credential bootstrap disabled")
     root = repo_root or _repo_root()
 
     sources: Dict[str, str] = {}
@@ -152,8 +156,6 @@ def bootstrap_hl_env(repo_root: Optional[Path] = None) -> Dict[str, str]:
             or envtxt_vals.get("ADDRESS")
         )
 
-        if not cand and envtxt_text:
-            cand = _find_addr_in_text(envtxt_text)
 
         cand_norm = _normalize_addr(cand or "")
         if cand_norm and _is_valid_addr(cand_norm):
@@ -169,8 +171,6 @@ def bootstrap_hl_env(repo_root: Optional[Path] = None) -> Dict[str, str]:
             or envtxt_vals.get("HL_PRIVATE_KEY")
         )
 
-        if not cand and envtxt_text:
-            cand = _find_pk_in_text(envtxt_text)
 
         if cand and _is_valid_pk(cand):
             pk_norm = _normalize_pk(cand)
@@ -195,13 +195,31 @@ def bootstrap_hl_env(repo_root: Optional[Path] = None) -> Dict[str, str]:
     return sources
 
 
+def _testnet_value(name: str) -> str:
+    """Testnet credentials have their own names and never fall back to the mainnet ones."""
+    value = os.environ.get(name, "")
+    folder = os.environ.get("CREDENTIALS_DIRECTORY")  # set by systemd; memory only, readable by the service
+    if not value and folder and (Path(folder) / name).is_file():
+        value = _read_text(Path(folder) / name).strip()
+    if not value:
+        raise RuntimeError(f"Missing {name} (use a testnet-only process environment)")
+    return value
+
+
 def get_hl_address(arg: Optional[str] = None) -> str:
     """
     Returns a validated EVM address (0x + 40 hex chars).
     If arg is provided, it wins; otherwise it is taken from env/.env/env.txt.
     """
-    bootstrap_hl_env()
-    addr = _normalize_addr(arg) if arg is not None else _normalize_addr(os.getenv("HL_ADDRESS") or "")
+    if IS_TESTNET:
+        addr = _normalize_addr(_testnet_value("HL_TESTNET_ADDRESS"))
+        if arg is not None and _normalize_addr(arg).lower() != addr.lower():
+            raise RuntimeError("Testnet address mismatch")
+        if any(_normalize_addr(os.getenv(k, "")).lower() == addr.lower() for k in ("HL_ADDRESS", "HYPERLIQUID_ADDRESS")):
+            raise RuntimeError("Do not reuse a mainnet address")
+    else:
+        bootstrap_hl_env()
+        addr = _normalize_addr(arg) if arg is not None else _normalize_addr(os.getenv("HL_ADDRESS") or "")
     if not addr:
         raise RuntimeError("Missing HL_ADDRESS (set it in .env or pass as a CLI arg).")
     if not _is_valid_addr(addr):
@@ -216,6 +234,15 @@ def get_hl_private_key() -> Tuple[str, str]:
     """
     Returns (private_key, source). private_key is always 0x + 64 hex chars.
     """
+    if IS_TESTNET:
+        raw = _testnet_value("HL_TESTNET_PRIVATE_KEY")
+        if not _is_valid_pk(raw):
+            raise RuntimeError("Invalid HL_TESTNET_PRIVATE_KEY format (must be 64 hex chars).")
+        if any(_normalize_pk(os.getenv(k, "")).lower() == _normalize_pk(raw).lower()
+               for k in ("HL_PRIVATE_KEY", "HYPERLIQUID_PRIVATE_KEY")):
+            raise RuntimeError("Do not reuse a mainnet signing key")
+        return _normalize_pk(raw), "HL_TESTNET_PRIVATE_KEY"
+
     sources = bootstrap_hl_env()
 
     raw = os.environ.get("HYPERLIQUID_PRIVATE_KEY", "") or os.environ.get("HL_PRIVATE_KEY", "")

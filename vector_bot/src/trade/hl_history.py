@@ -6,10 +6,12 @@ from typing import Any, Dict, List
 
 from hyperliquid.info import Info
 
+from src.network import API_URL
+
 
 class HLHistory:
     def __init__(self, address: str):
-        self.info = Info("https://api.hyperliquid.xyz")
+        self.info = Info(API_URL)
         self.info.timeout = 10
         self.address = address
 

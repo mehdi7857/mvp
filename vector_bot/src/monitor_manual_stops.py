@@ -18,7 +18,7 @@ from hyperliquid.utils.error import ClientError
 from src.market_data import get_ohlc, resolve_coin_for_hyperliquid
 from src.trade.indicators import atr_wilder
 
-BASE_URL = "https://api.hyperliquid.xyz"
+from src.network import API_URL as BASE_URL
 
 STATE_PATH = os.path.join("logs", "manual_stop_state.json")
 

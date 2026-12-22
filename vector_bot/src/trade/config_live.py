@@ -1,4 +1,5 @@
 ﻿from dataclasses import dataclass
+from typing import Optional
 
 @dataclass(frozen=True)
 class LiveConfig:
@@ -15,6 +16,8 @@ class LiveConfig:
     RISK_PCT: float = 0.01
     MAX_NOTIONAL_USD: float = 100.0
     MAX_POSITIONS: int = 1
+    DAILY_LOSS_LIMIT: Optional[float] = None  # explicit fraction required for execution
+    TAKER_FEE: float = 0.00045
 
     # locked rules (official framework)
     KIJUN_LEN_4H: int = 52
@@ -31,3 +34,7 @@ class LiveConfig:
 
     # Exchange constraints
     MIN_NOTIONAL_USD: float = 10.0
+
+    # Worst price accepted versus mid (a limit, not an expected cost)
+    ENTRY_SLIPPAGE: float = 0.01
+    EXIT_SLIPPAGE: float = 0.01
