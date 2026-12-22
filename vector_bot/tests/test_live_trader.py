@@ -34,6 +34,7 @@ class Exchange:
         self.orders, self.fills, self.sent = {}, [], []
         self.visible_at, self.down, self.behaviour, self.fill_px = 0, set(), [], 100.5
         self.expires, self.cancels, self.equity = None, [], 10_000.0
+        self.mode, self.spot = "default", []
 
     # Exchange side
     def set_expires_after(self, ms): self.expires = ms
@@ -84,6 +85,10 @@ class Exchange:
         szi = self.szi if self.now >= self.visible_at else 0
         return {"assetPositions": [{"position": {"coin": "BTC", "szi": str(szi)}}] if szi else [],
                 "marginSummary": {"accountValue": str(self.equity)}}
+
+    def query_user_abstraction_state(self, address): return self.mode
+
+    def spot_user_state(self, address): return {"balances": self.spot}
 
     def l2_snapshot(self, coin):
         self._check("book")
@@ -390,6 +395,20 @@ class LiveTraderTest(unittest.TestCase):
         self.assertIsNone(entry_refusal(990.05, -9.95, 0.04, 0.01))         # 1 % of 1000, not of 990
         self.assertIn("reached", entry_refusal(990.0, -10.0, 0.0, 0.01))
         self.assertIsNotNone(entry_refusal(1010.0, 10.0, 10.01, 0.01))      # profit adds no budget
+
+    def test_unified_account_uses_the_spot_usdc_balance(self):
+        self.x.equity, self.x.mode = 0.0, "unifiedAccount"
+        self.x.spot = [{"coin": "HYPE", "total": "5000"}, {"coin": "USDC", "total": "999.0"}]
+        t = self.trader()
+        self.assertEqual(t.broker.equity(), 999.0)
+        t.enter(PLAN, 100, 1)
+        self.assertEqual(t.state.phase, OPEN)
+
+    def test_unknown_account_mode_blocks_entry(self):
+        self.x.mode = "portfolioMargin"
+        with self.assertRaises(RuntimeError):
+            self.trader().enter(PLAN, 100, 1)
+        self.assertEqual(self.x.sent, [])
 
     def test_limit_fails_closed(self):
         self.x.equity = 0.0

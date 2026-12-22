@@ -82,7 +82,14 @@ class HyperliquidBroker:
         return 0.0
 
     def equity(self) -> float:
-        return float(self.info.user_state(self.address)["marginSummary"]["accountValue"])
+        """Account value in USDC. Where it is reported depends on the account mode."""
+        mode = self.info.query_user_abstraction_state(self.address)
+        if mode == "unifiedAccount":  # one balance for spot and perps; the perps value is only margin in use
+            balances = self.info.spot_user_state(self.address)["balances"]
+            return sum(float(b["total"]) for b in balances if b["coin"] == "USDC")
+        if mode in ("default", "disabled"):
+            return float(self.info.user_state(self.address)["marginSummary"]["accountValue"])
+        raise RuntimeError(f"unsupported account mode {mode!r}")
 
     def realized_pnl(self, since_ms: int) -> float:
         """Closed profit minus fees since then, for the whole account. Funding is not included."""
