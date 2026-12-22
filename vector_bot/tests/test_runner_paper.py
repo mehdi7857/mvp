@@ -1,13 +1,24 @@
 import json
+import os
 import time
 import unittest
-from contextlib import chdir
+from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from src import live_runner_dev as runner
 from src.trade.plan_types import TradePlan
+
+
+@contextmanager
+def chdir(path):  # contextlib.chdir needs Python 3.11
+    old = os.getcwd()
+    os.chdir(path)
+    try:
+        yield
+    finally:
+        os.chdir(old)
 
 
 class VectorPaperTest(unittest.TestCase):

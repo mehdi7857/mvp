@@ -16,7 +16,11 @@ Testnet has its own credentials, state folder (`logs/testnet/`) and lock.
    The separate `VECTOR_MAINNET_DAILY_LOSS_LIMIT` cannot enable trading.
 3. In the bot's venv: `python -m unittest discover -s tests` (includes the Windows lock test when run on Windows).
 
-**Shortcut on macOS or Linux:** `bash testnet.sh 0xACCOUNT_ADDRESS` installs, asks for the API wallet key
+**All tests in one run** (four small trades, about 6 minutes, PASS/FAIL table at the end):
+- Linux or macOS: `bash testnet.sh 0xACCOUNT_ADDRESS all`
+- Windows: `powershell -ExecutionPolicy Bypass -File testnet.ps1 0xACCOUNT_ADDRESS`
+
+**First check on macOS or Linux:** `bash testnet.sh 0xACCOUNT_ADDRESS` installs, asks for the API wallet key
 (hidden, not saved), runs `check`, and offers `smoke`.
 
 ## Run, from `vector_bot/`

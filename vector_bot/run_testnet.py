@@ -7,9 +7,12 @@ python -m run_testnet run     the real strategy loop, with testnet money
 import argparse
 import os
 import time
+from unittest.mock import patch
 from dataclasses import replace
 
 os.environ["VECTOR_NETWORK"] = "testnet"  # before any src import
+
+import requests  # noqa: E402
 
 from src import live_runner, network  # noqa: E402
 from src.trade.config_live import LiveConfig  # noqa: E402
@@ -41,7 +44,7 @@ def wait(trader, done, seconds) -> bool:
     return True
 
 
-def smoke(trader, notional, hold):
+def smoke(trader, notional, hold, outage=0):
     """Kill it at any point and run it again: it must pick the same trade up and close it."""
     if trader.busy:
         print(f"RESUME | saved trade in phase {trader.state.phase}")
@@ -55,7 +58,12 @@ def smoke(trader, notional, hold):
     if trader.state.phase == OPEN:
         show(trader)
         if protected:
-            print(f"SMOKE | stop verified on the exchange; closing in {hold}s")
+            print(f"SMOKE | stop verified on the exchange; closing in {hold}s", flush=True)
+            if outage:
+                print(f"OUTAGE_START | this process has no network for {outage}s", flush=True)
+                with patch.object(requests.Session, "request", side_effect=requests.ConnectionError("simulated outage")):
+                    wait(trader, lambda: trader.state.phase != OPEN, outage)
+                print("OUTAGE_END", flush=True)
             wait(trader, lambda: trader.state.phase != OPEN, hold)
         if trader.state.phase == OPEN:
             trader._begin_exit("SMOKE_TEST")
@@ -73,6 +81,7 @@ def main():
     parser.add_argument("mode", choices=("check", "smoke", "run"))
     parser.add_argument("--notional", type=float, default=20.0, help="smoke size in testnet USD")
     parser.add_argument("--hold", type=int, default=20, help="seconds to keep the smoke trade open")
+    parser.add_argument("--outage", type=int, default=0, help="smoke only: simulate a network loss, in seconds")
     args = parser.parse_args()
     cfg = replace(LiveConfig(), DAILY_LOSS_LIMIT=configured_limit(True), RISK_PCT=0.0025)
     if not cfg.MIN_NOTIONAL_USD <= args.notional <= cfg.MAX_NOTIONAL_USD:
@@ -84,7 +93,7 @@ def main():
     try:
         show(trader)
         if args.mode == "smoke":
-            smoke(trader, args.notional, args.hold)
+            smoke(trader, args.notional, args.hold, args.outage)
     finally:
         lock.close()
 
