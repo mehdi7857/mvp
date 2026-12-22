@@ -345,7 +345,8 @@ class LiveTrader:
         self._claim(abs(size))
         # Additional exposure after the entry window cannot be attributed to us.
         # Keep the excess while our exit settles, including across restart.
-        if s.entry_final and s.size > EPS and abs(size) > s.size + s.excess + EPS:
+        partial_closed = s.size <= EPS and s.exited + EPS < s.requested
+        if s.entry_final and (s.size > EPS or partial_closed) and abs(size) > s.size + s.excess + EPS:
             s.excess = abs(size) - s.size
             self._save()
         left = max(0.0, abs(size) - s.excess)

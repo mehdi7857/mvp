@@ -187,6 +187,21 @@ class LiveTraderTest(unittest.TestCase):
         self.assertAlmostEqual(t.state.excess, 0.7)
         self.assertTrue(all(o["sz"] <= 0.3 for o in self.x.sent if o["reduce_only"]))
 
+    def test_foreign_position_after_confirmed_exit_of_partial_entry(self):
+        self.x.behaviour = [0.3]
+        t = self.opened()
+        self.steps(t, 52)
+        self.x.px = 94
+        t.step()
+        self.assertAlmostEqual(self.x.szi, 0)
+        self.x.szi = 0.7
+        t = self.trader()
+        self.steps(t, 50)
+        self.assertEqual(t.state.phase, FLAT)
+        self.assertAlmostEqual(self.x.szi, 0.7)
+        exits = [o["sz"] for o in self.x.sent if o["reduce_only"] and not o["stop"]]
+        self.assertEqual(exits, [0.3])
+
     def test_expired_entry_cannot_grow_on_first_poll_after_downtime(self):
         self.x.behaviour = [0.3]
         self.opened()
